@@ -5,10 +5,11 @@
 import server from "@astrojs/cloudflare/entrypoints/server";
 import { reportError, withErrorReporting } from "superduper-site-kit/errors";
 import { refreshGridCo2 } from "./lib/grid-co2";
+import { SITE } from "./lib/site";
 
 /** superduper-analytics: a throw or a 5xx from any page or API, and a failed cron, land at
  * analytics.superduperai.co/dashboard/errors. The cron swallows its error, so it reports it itself. */
-const ERRORS = { source: "airsignal", origin: "https://airsignal.app" };
+const ERRORS = { source: "airsignal", origin: SITE.origin };
 
 const handler = {
   fetch: server.fetch,
