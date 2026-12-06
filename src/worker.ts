@@ -3,9 +3,14 @@
  * place for, a cron. `wrangler.jsonc` points `main` here and sets the schedule.
  */
 import server from "@astrojs/cloudflare/entrypoints/server";
+import { reportError, withErrorReporting } from "superduper-site-kit/errors";
 import { refreshGridCo2 } from "./lib/grid-co2";
 
-export default {
+/** superduper-analytics: a throw or a 5xx from any page or API, and a failed cron, land at
+ * analytics.superduperai.co/dashboard/errors. The cron swallows its error, so it reports it itself. */
+const ERRORS = { source: "airsignal", origin: "https://airsignal.app" };
+
+const handler = {
   fetch: server.fetch,
   /** Every 30 minutes: CAISO's carbon intensity for today into `grid_co2` (src/lib/grid-co2.ts). */
   scheduled(_controller: ScheduledController, _env: Env, ctx: ExecutionContext) {
@@ -19,7 +24,12 @@ export default {
               (r.pruned ? ", pruned" : ""),
           ),
         )
-        .catch((e: Error) => console.error(`grid_co2: ${e.message}`)),
+        .catch((e: Error) => {
+          console.error(`grid_co2: ${e.message}`);
+          reportError(ctx, e, { ...ERRORS, route: "cron grid_co2" });
+        }),
     );
   },
 } satisfies ExportedHandler<Env>;
+
+export default withErrorReporting(handler, ERRORS);
