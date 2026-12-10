@@ -159,6 +159,16 @@ export function slug(s: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
+/**
+ * A URL segment that can be a stored slug, or null. No slug has a dot (156 countries and 62k cities
+ * checked 2026-12-10), but `slug()` turns one into a hyphen, so `/user-config.json` would become a
+ * lookup. Secret scanners send hundreds of such paths a minute; each one cost a D1 query, and under
+ * the burst D1 failed and the site answered 500, real pages included (1883 server_error in 6 days).
+ */
+export function lookupSlug(s: string): string | null {
+  return s.includes(".") ? null : slug(s) || null;
+}
+
 
 /**
  * PM2.5 → US AQI, on the EPA's 2024 breakpoints.
