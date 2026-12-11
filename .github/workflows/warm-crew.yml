@@ -18,7 +18,6 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-          cache: pnpm
       # The kit repos are private and package.json points at local checkouts; CI rewrites that prefix to HTTPS.
       - name: Private git deps over HTTPS
         run: git config --global url."https://x-access-token:${SDK_READ_TOKEN}@github.com/fortunto2/".insteadOf "file:///Users/rustam/startups/shared/"
