@@ -37,6 +37,13 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      # The kit repos are private and package.json points at local checkouts; CI rewrites that prefix to HTTPS.
+      - name: Private git deps over HTTPS
+        run: git config --global url."https://x-access-token:${SDK_READ_TOKEN}@github.com/fortunto2/".insteadOf "file:///Users/rustam/startups/shared/"
+        env:
+          SDK_READ_TOKEN: ${{ secrets.SDK_READ_TOKEN }}
+      # The default pnpm store sits under node_modules/.bin, where the kit's own build on install cannot parse.
+      - run: pnpm config set store-dir "$RUNNER_TEMP/pnpm-store" --global
       - run: pnpm install --frozen-lockfile
 
       - name: Apply any new migrations
