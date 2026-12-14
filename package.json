@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "astro dev",
     "check": "wrangler types && astro check",
-    "prebuild": "wrangler types",
+    "prebuild": "node scripts/design-gate.mjs && site-mail-gate src && wrangler types",
     "build": "astro build",
     "preview": "astro build && wrangler dev",
     "db:init": "wrangler d1 execute air-signal --local --file=db/schema.sql",

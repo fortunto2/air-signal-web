@@ -16,6 +16,7 @@ import LiveCity from "../../../components/LiveCity.tsx";
 import StationMap from "../../../components/StationMap.tsx";
 import Blame from "../../../components/Blame.astro";
 import Embed from "../../../components/Embed.astro";
+import AirAlert from "../../../components/AirAlert.astro";
 import {
   getCity,
   getCityHistory,
@@ -521,6 +522,7 @@ const schema = [
         )
       }
 
+      <AirAlert cityId={row.id} name={v.name} />
       <Embed place={`${row.country_slug}/${row.slug}`} name={v.name} path={v.path} />
     </div>
 

@@ -244,3 +244,31 @@ CREATE TABLE IF NOT EXISTS observations (
 CREATE INDEX IF NOT EXISTS observations_created ON observations (created_at);
 CREATE INDEX IF NOT EXISTS observations_sender ON observations (sender, created_at);
 CREATE INDEX IF NOT EXISTS observations_site_date ON observations (site, date);
+
+-- ---------------------------------------------------------------------------
+-- alert_subs — "email me when the air in this city turns unhealthy" (src/lib/alerts.ts).
+-- Double opt-in: a row is inert until confirmed_at is set by the link in the confirmation mail.
+-- The cron mails a confirmed row at most once a day, when the city's US AQI passes ALERT_AQI.
+-- Mirrored to Mailroom (brand Air Signal, segment Air alerts) on confirm; deleted there on unsubscribe.
+-- Added 2026-12-15.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS alert_subs (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at    TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  email         TEXT    NOT NULL,
+  city_id       INTEGER NOT NULL REFERENCES cities (id),
+  token         TEXT    NOT NULL UNIQUE,   -- 128 bits; confirm and unsubscribe links carry it
+  confirmed_at  TEXT,
+  last_alert_at TEXT,
+  last_aqi      INTEGER,
+  UNIQUE (email, city_id)
+);
+CREATE INDEX IF NOT EXISTS alert_subs_city ON alert_subs (city_id, confirmed_at);
+
+-- One row per sign-up that passed Turnstile, keyed by a salted hash of the IP with the day and hour
+-- (superduper-site-kit networkHourKey), never the IP. The cron deletes rows older than a day.
+CREATE TABLE IF NOT EXISTS alert_hits (
+  key TEXT NOT NULL,
+  at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS alert_hits_key ON alert_hits (key);

@@ -37,6 +37,7 @@ make integration   # upstream shapes + the no-shrink guarantee
 make build         # SSR build
 make preview       # the built worker, via wrangler dev
 make deploy        # Cloudflare Workers
+node scripts/design-gate.mjs  # kit design gate as a ratchet (baseline in scripts/); prebuild and .solo-verify run it
 make wasm          # rebuild both WASM artifacts from ../airq
 ```
 
@@ -63,6 +64,11 @@ other writes are `crew_reports` (`/api/crew/report`): a worker's report on /crew
 marking it handled; and `grid_co2`, filled by the Worker's own cron every 30 minutes (`src/worker.ts`
 → `src/lib/grid-co2.ts`) from two 8 KB CAISO files, because a half-hourly job is too frequent for the
 GitHub Actions pass and too small to need it. Those rows never touch places, stations or readings.
+And city air alerts (`/api/alerts`, src/lib/alerts.ts): `alert_subs` (double opt-in, an email when a
+followed city reaches US AQI 101, at most once a day, sent by the same cron through Mailroom brand Air
+Signal from news.airsignal.app) and `alert_hits` (salted per-network hourly cap). The form sends a
+Turnstile token the route verifies; `site-mail-gate src` in prebuild refuses mail-sending code without it.
+Secrets: TURNSTILE_SECRET, ALERT_SALT, MAILROOM_KEY.
 That is the entire write surface the worker has.
 
 **Comfort is computed on demand, not for ten thousand cities a night.** Most city pages get no

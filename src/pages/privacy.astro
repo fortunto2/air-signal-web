@@ -17,6 +17,8 @@ import PrivacyPolicy from "superduper-site-kit/astro/PrivacyPolicy.astro";
       <Bar />
       <article class="legal">
         <PrivacyPolicy slug="air-signal" supportHref={paths.support()} siteCounter />
+        <h2 id="air-alerts">Air alerts by email</h2>
+        <p>On a city page you can leave an email address to get an alert when that city's US AQI turns unhealthy. We store the address, the city and when you confirmed, in our Cloudflare D1 database, and a copy in Mailroom, the mailing tool that sends the alerts through Amazon SES. Nothing is sent until you confirm by the link in the first mail; after that, at most one alert a day per city and nothing else. Every alert has a link that deletes the address at once. An address never confirmed is deleted after a week. Your IP address is used only to limit sign-ups per network, as a salted hash that is deleted within a day, and is never stored as such. The form is protected by Cloudflare Turnstile.</p>
         <p class="legal-cross">Crew Air, the sister app for outdoor crews, has its own: <a href={paths.crewPrivacy()}>Crew Air privacy and terms</a>.</p>
       </article>
     </div>

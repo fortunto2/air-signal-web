@@ -1,0 +1,2 @@
+# The Stop gate (solo-verify) runs this every turn: the kit design gate over src/ as a ratchet, then the unit tests.
+node scripts/design-gate.mjs && pnpm -s test

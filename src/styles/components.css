@@ -1365,3 +1365,53 @@ a {
   min-height: 44px;
   min-width: 64px;
 }
+
+/* ── city air alerts (components/AirAlert.astro) ─────────────────────────── */
+/* Sits like the embed block: a rule above, the same lede. The status lines borrow .embed-hint's
+   size; the two hash lines show only when a no-JS post comes back with #alerts-sent / #alerts-retry. */
+.alerts {
+  border-top: 1px solid var(--line-soft);
+  padding: 14px 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.alerts-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.alerts-email {
+  font: inherit;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  min-width: 0;
+  flex: 1 1 220px;
+  max-width: 320px;
+}
+.alerts-email:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.alerts-trap {
+  position: absolute;
+  left: -9999px;
+}
+.alerts-note {
+  margin: 0;
+  color: var(--ink-3);
+}
+.alerts-note:empty,
+.alerts-hash {
+  display: none;
+}
+.alerts-hash:target {
+  display: block;
+}
+.alerts .ts-box:empty {
+  display: none;
+}

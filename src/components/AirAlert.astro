@@ -1,0 +1,73 @@
+---
+/**
+ * "Email me when the air here turns unhealthy" (src/lib/alerts.ts has the flow, api/alerts.ts the door).
+ *
+ * The second thing the site asks a reader for, after the widget, and the one that brings them back
+ * on the day it matters. Works without JavaScript: the form posts, and the answer comes back as
+ * #alerts-sent or #alerts-retry on this page. With it, a Turnstile token rides along (checked on the
+ * server) and the answer appears in place.
+ */
+import { ALERT_AQI } from "../lib/alerts";
+
+interface Props {
+  cityId: number;
+  name: string;
+}
+const { cityId, name } = Astro.props;
+---
+
+<section class="alerts" id="alerts" aria-labelledby="alerts-h">
+  <div class="eyebrow" id="alerts-h">Air alerts for {name}</div>
+  <p class="embed-lede">
+    One email when {name}'s US AQI reaches {ALERT_AQI} (unhealthy for sensitive groups), at most once
+    a day. Nothing else, and every alert has a link to stop them.
+  </p>
+  <form class="alerts-form" method="post" action="/api/alerts">
+    <input type="hidden" name="city" value={cityId} />
+    <input class="alerts-trap" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" />
+    <input class="alerts-email" type="email" name="email" required maxlength="200" placeholder="you@example.com" aria-label="Email" autocomplete="email" />
+    <button class="seg" type="submit">Alert me</button>
+  </form>
+  <p class="alerts-note embed-hint" data-alerts-status aria-live="polite"></p>
+  <p class="alerts-note alerts-hash embed-hint" id="alerts-sent">Check your inbox: one link confirms it.</p>
+  <p class="alerts-note alerts-hash embed-hint" id="alerts-retry">That did not go through. Try again in a minute.</p>
+</section>
+
+<script>
+  import { turnstileFor } from "superduper-site-kit/turnstile-client";
+
+  for (const form of document.querySelectorAll<HTMLFormElement>(".alerts-form")) {
+    const status = form.parentElement?.querySelector<HTMLElement>("[data-alerts-status]");
+    const captcha = turnstileFor(form, { action: "air-alert" });
+    const say = (text: string) => {
+      if (status) status.textContent = text;
+    };
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const button = form.querySelector("button");
+      if (button) button.disabled = true;
+      say("Sending…");
+      try {
+        const data = Object.fromEntries(new FormData(form).entries());
+        const turnstile = await captcha.token();
+        const r = await fetch(form.action, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ...data, turnstile }),
+        });
+        if (r.ok) {
+          form.reset();
+          say("Check your inbox: one link confirms it.");
+        } else {
+          captcha.reset();
+          say(r.status === 429 ? "Too many sign-ups from this network. Try again in an hour." : "That did not go through. Try again in a minute.");
+        }
+      } catch {
+        captcha.reset();
+        say("That did not go through. Try again in a minute.");
+      } finally {
+        if (button) button.disabled = false;
+      }
+    });
+  }
+</script>
