@@ -137,13 +137,29 @@ export interface CountryRow {
   indexable: number;
 }
 
+// Only remember confirmed misses. Request keys are untrusted, so bound both size and count.
+// A failed D1 read must never hide a real place.
+const missingPlaces = new Map<string, number>();
+async function lookupPlace<T>(key: string, read: () => Promise<T | null>): Promise<T | null> {
+  if ((missingPlaces.get(key) ?? 0) > Date.now()) return null;
+  const row = await read();
+  if (row === null && key.length <= 256) {
+    if (missingPlaces.size >= 512) {
+      const oldest = missingPlaces.keys().next();
+      if (!oldest.done) missingPlaces.delete(oldest.value);
+    }
+    missingPlaces.set(key, Date.now() + 12 * HOUR);
+  }
+  return row;
+}
+
 export async function getCountry(countrySlug: string): Promise<CountryRow | null> {
   const key = lookupSlug(countrySlug);
   if (key === null) return null;
-  return await DB()
+  return lookupPlace(key, () => DB()
     .prepare("SELECT * FROM countries WHERE slug = ?1")
     .bind(key)
-    .first<CountryRow>();
+    .first<CountryRow>());
 }
 
 /**
@@ -254,10 +270,10 @@ const RANKABLE = "c.comfort IS NOT NULL AND c.station_count > 0";
 export async function getCity(countrySlug: string, citySlug: string): Promise<CityRow | null> {
   const [co, c] = [lookupSlug(countrySlug), lookupSlug(citySlug)];
   if (co === null || c === null) return null;
-  return await DB()
+  return lookupPlace(`${co}/${c}`, () => DB()
     .prepare(`${CITY_SELECT} WHERE co.slug = ?1 AND c.slug = ?2`)
     .bind(co, c)
-    .first<CityRow>();
+    .first<CityRow>());
 }
 
 export async function getCityById(id: number): Promise<CityRow | null> {
