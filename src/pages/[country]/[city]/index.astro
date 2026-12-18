@@ -29,20 +29,44 @@ import { classifySource, detectEvent, warmCity, windDirection } from "../../../l
 import { cityView, ago } from "../../../lib/view";
 import { EXPLAIN } from "../../../lib/explain";
 import { SIGNAL_TO_SLUG } from "../../../lib/guide";
+import { reportError } from "superduper-site-kit/errors";
 import { SITE, abs, paths, comfortBand, pmBand } from "../../../lib/site";
 import { trPlaceBySlug } from "../../../lib/tr-places";
 
 const { country, city: citySlug } = Astro.params;
-const row = await getCity(country!, citySlug!);
-if (!row) return new Response(null, { status: 404 });
-
-const [history, stations, nearby, sources, blame] = await Promise.all([
-  getCityHistory(row.id, 120),
-  getStationsForCity(row.id, 24),
-  getNearbyCities(row.lat, row.lon, 2, 5, row.id),
-  getSources(row.id, 24),
-  getCpf(row.id, 5),
-]);
+/**
+ * Under a scanner burst D1 can refuse these reads, and Astro turned the throw into a bare 500 whose
+ * report carried no message (run-loop#31, 17.12 19:42 UTC). Now the exception itself is reported and
+ * the visitor or crawler gets 503 + Retry-After, which search engines treat as "come back", not as a
+ * broken page.
+ */
+let loaded;
+try {
+  const found = await getCity(country!, citySlug!);
+  loaded = found && {
+    row: found,
+    parts: await Promise.all([
+      getCityHistory(found.id, 120),
+      getStationsForCity(found.id, 24),
+      getNearbyCities(found.lat, found.lon, 2, 5, found.id),
+      getSources(found.id, 24),
+      getCpf(found.id, 5),
+    ]),
+  };
+} catch (e) {
+  reportError(Astro.locals.cfContext, e, {
+    source: "airsignal",
+    origin: SITE.origin,
+    route: `city page D1 ${(e as Error)?.name ?? "Error"}`,
+  });
+  return new Response("Air data is busy, try again in a minute.", {
+    status: 503,
+    headers: { "retry-after": "120", "cache-control": "no-store", "content-type": "text/plain; charset=utf-8" },
+  });
+}
+if (!loaded) return new Response(null, { status: 404 });
+const { row } = loaded;
+const [history, stations, nearby, sources, blame] = loaded.parts;
 
 /**
  * On demand, not in a nightly batch over ten thousand cities.
