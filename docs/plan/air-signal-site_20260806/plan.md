@@ -3,7 +3,7 @@
 **Track ID:** air-signal-site_20260806
 **Spec:** [spec.md](./spec.md)
 **Created:** 2026-08-06
-**Status:** [ ] Not Started
+**Status:** [x] Superseded 2026-12-18: the site was built in another shape (Astro on a Worker with D1, not static Pages). Live: city and station pages (src/pages/[country]/[city]/index.astro, station-[id].astro), Spectrum, StationMap + /map, sitemap index with city/station/country parts, robots.txt, llms.txt, og.png, air.miralinka.com 301 to airsignal.app, ingest.yml workflow; checked with curl 200 on /, /map, /sitemap.xml, /robots.txt, /llms.txt. Boxes below are left as written, not ticked one by one.
 
 ## Overview
 
