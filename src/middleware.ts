@@ -1,6 +1,7 @@
-import type { MiddlewareHandler } from "astro";
+import type { APIContext, MiddlewareHandler, MiddlewareNext } from "astro";
 import { SITE, paths } from "./lib/site";
 import { cacheKey, edgeLookup, edgeStore } from "./lib/edge-cache";
+import { inRequest } from "./lib/shared";
 
 /**
  * Three jobs, all of which exist because the site is server-rendered.
@@ -102,7 +103,9 @@ function withHeaders(response: Response, cacheControl?: string): Response {
   });
 }
 
-export const onRequest: MiddlewareHandler = async (context, next) => {
+export const onRequest: MiddlewareHandler = (context, next) => inRequest(() => respond(context, next));
+
+const respond = async (context: APIContext, next: MiddlewareNext): Promise<Response> => {
   const path = context.url.pathname;
 
   // Astro's asset pipeline already fingerprints /_astro/* and sets immutable headers on it.

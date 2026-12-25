@@ -22,6 +22,7 @@ import { cachedJson, cell, upstreamFailures } from "./upstream-cache";
 import { forecastUrls } from "./forecast-urls";
 import { TR_TZ, nearestTrPlace, trPlaceByName, type TrPlace } from "./tr-places";
 import { PACIFIC, localDay, localHour as hourIn, localHourNumber } from "./tz";
+import { Shared } from "./shared";
 
 /** The zone a plan falls back to when a place has none: California's, where the rulebook is from. */
 export const CREW_TZ = PACIFIC;
@@ -210,38 +211,26 @@ async function nwsAlerts(lat: number, lon: number, country: string | null): Prom
 }
 
 /**
- * Every upstream read: cached by the Cloudflare edge for `ttl` seconds and per isolate too. The
- * isolate cache holds the *promise*, so concurrent cold requests share one download of a 1 MB AirNow
- * file; a failure is remembered for a minute so a missing newest file is not refetched per request;
- * the map is capped, since AirNow URLs change every hour.
+ * Every upstream read: cached by the Cloudflare edge for `ttl` seconds and per isolate too. A failure is
+ * remembered for a minute so a missing newest file is not refetched per request; the number kept is
+ * capped, since AirNow URLs change every hour.
  */
-const memo = new Map<string, { until: number; value: Promise<unknown> }>();
-const MEMO_MAX = 16;
+const upstream = new Shared<unknown>(16);
 /** Why the last fetch of a URL failed, so an error names the status instead of just "unavailable". */
 const failures = new Map<string, string>();
 
 function cached<T>(url: string, ttl: number, parse: (text: string) => T, headers?: Record<string, string>): Promise<T | null> {
-  const now = Date.now();
-  const hit = memo.get(url);
-  if (hit && hit.until > now) return hit.value as Promise<T | null>;
-  const value = fetch(url, { headers, signal: AbortSignal.timeout(8000), cf: { cacheTtl: ttl, cacheEverything: true } } as RequestInit)
-    .then(async (res) => {
+  const load = async () => {
+    try {
+      const res = await fetch(url, { headers, signal: AbortSignal.timeout(8000), cf: { cacheTtl: ttl, cacheEverything: true } } as RequestInit);
       if (res.ok) return parse(await res.text());
       failures.set(url, `HTTP ${res.status} ${(await res.text()).slice(0, 120)}`);
-      return null;
-    })
-    .catch((e) => {
+    } catch (e) {
       failures.set(url, String(e));
-      return null;
-    });
-  memo.set(url, { until: now + ttl * 1000, value });
-  value.then((v) => {
-    if (v === null) memo.set(url, { until: Date.now() + 60_000, value });
-  });
-  if (memo.size > MEMO_MAX) {
-    for (const [k, e] of memo) if (e.until <= now || memo.size > MEMO_MAX) memo.delete(k);
-  }
-  return value;
+    }
+    return null;
+  };
+  return upstream.get(url, load, (v) => (v === null ? 60_000 : ttl * 1000)) as Promise<T | null>;
 }
 
 /** JSON from an upstream; throws when it is unavailable, so a plan never silently lacks a forecast. */
@@ -343,7 +332,7 @@ function localHour(utc: string, tz: string): string {
 async function fetchGround(lat: number, lon: number, tz: string, maxKm = 25, country: string | null = null) {
   // AirNow is the US network (plus a few embassies): a 1 MB file per hour is not worth reading for Antalya.
   if (country && country !== "US") return null;
-  // All four candidate hours are requested at once (each is shared per isolate and edge-cached), then
+  // All four candidate hours are requested at once (each is kept per isolate and edge-cached), then
   // read newest first: worst case one round trip instead of four sequential 8-second waits.
   const files = [1, 2, 3, 4].map((back) => {
     const t = new Date(Date.now() - back * 3_600_000).toISOString();

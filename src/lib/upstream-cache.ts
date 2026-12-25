@@ -7,8 +7,8 @@
  * `429 Daily API request limit exceeded` for the whole day: the quota was gone before our first
  * call. Caching our own calls cannot buy back someone else's, so the layers are:
  *
- * 1. **The isolate**: the in-flight promise, keyed by URL. Fifty requests in the same second share
- *    one download (request coalescing).
+ * 1. **The isolate**: the answer for five seconds, keyed by URL, and the download itself inside one
+ *    request (src/lib/shared.ts says why no further).
  * 2. **The colo's Cache API**, keyed by the URL plus the UTC hour: the forecast for a grid cell is
  *    fetched at most once an hour per colo, whatever the traffic.
  * 3. **KV, the last good answer, 48 h**: when Open-Meteo refuses (429, 5xx, timeout) the plan is
@@ -21,12 +21,12 @@
  */
 
 import { env } from "cloudflare:workers";
+import { Shared } from "./shared";
 
 export { cell } from "./forecast-urls";
 
 const KV_TTL_S = 48 * 3600;
-const memo = new Map<string, Promise<CachedJson | null>>();
-const MEMO_MAX = 64;
+const memo = new Shared<CachedJson | null>(64);
 /** Why the last upstream call for a URL failed, for the error a caller throws. */
 export const upstreamFailures = new Map<string, string>();
 
@@ -105,12 +105,6 @@ async function load(url: string, timeoutMs: number): Promise<CachedJson | null> 
  * upstream refused and no answer from the last 48 h is stored; `upstreamFailures` says why.
  */
 export function cachedJson(url: string, timeoutMs = 8000): Promise<CachedJson | null> {
-  const inflight = memo.get(url);
-  if (inflight) return inflight;
-  const p = load(url, timeoutMs);
-  memo.set(url, p);
-  // Coalescing only: once settled the promise leaves, and the Cache API answers the next caller.
-  p.finally(() => setTimeout(() => memo.delete(url), 5_000));
-  if (memo.size > MEMO_MAX) memo.delete(memo.keys().next().value!);
-  return p;
+  // Coalescing only: after five seconds the Cache API answers the next caller.
+  return memo.get(url, () => load(url, timeoutMs), () => 5_000);
 }
