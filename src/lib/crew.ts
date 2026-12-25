@@ -332,7 +332,7 @@ function localHour(utc: string, tz: string): string {
 async function fetchGround(lat: number, lon: number, tz: string, maxKm = 25, country: string | null = null) {
   // AirNow is the US network (plus a few embassies): a 1 MB file per hour is not worth reading for Antalya.
   if (country && country !== "US") return null;
-  // All four candidate hours are requested at once (each is kept per isolate and edge-cached), then
+  // All four candidate hours are requested at once (each is shared per isolate and edge-cached), then
   // read newest first: worst case one round trip instead of four sequential 8-second waits.
   const files = [1, 2, 3, 4].map((back) => {
     const t = new Date(Date.now() - back * 3_600_000).toISOString();
