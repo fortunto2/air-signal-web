@@ -9,7 +9,7 @@ import Bar from "../../components/Bar.astro";
 import CrewMap from "../../components/CrewMap.tsx";
 import { SITE, abs, paths } from "../../lib/site";
 import { crewDefaultDate, crewPlanAt, parseShift, type CrewAnswer, type CrewPlace, CREW_TZ } from "../../lib/crew";
-import { aqiStep, heatStep, peakBand, peakText, pinBand, shiftAirKnown, shiftHeatKnown } from "../../lib/crew-signals";
+import { aqiStep, heatStep, peakBand, peakText, pinBand, shiftAirKnown, shiftHeatKnown, unknownText } from "../../lib/crew-signals";
 import power from "../../data/svce-power.json";
 
 const CITIES: CrewPlace[] = [
@@ -49,7 +49,7 @@ const meanWind = (a: CrewAnswer) => {
   }
   const kmh = Math.hypot(x, y) / a.wind.length;
   const from = ((Math.atan2(x, y) * 180) / Math.PI + 360) % 360;
-  return { kmh: Math.round(kmh), from: ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(from / 45) % 8] };
+  return { kmh: Math.round(kmh), from: ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(from / 45) % 8], part: a.wind.length < a.plan.hours.length ? `, ${a.wind.length} of ${a.plan.hours.length} h` : "" };
 };
 
 // One map: the first city as the anchor, the rest as pins, the fires as a union.
@@ -59,22 +59,29 @@ const fires: [number, number][] = [];
 for (const r of ok) for (const f of r.a.fires_near) { const k = f.join(","); if (!seen.has(k)) { seen.add(k); fires.push(f); } }
 const alertsAll = [...new Set(ok.flatMap((r) => r.a.alerts.map((x) => x.event)))];
 
+// A city's list is cut at the nearest few hundred: the map then cannot say what is not there.
+const cut = ok.some((r) => r.a.fires_near_total > r.a.fires_near.length);
+
 const n = {
   cities: ok.length,
   hot: ok.filter((r) => (r.a.plan.peak_temp_f ?? 0) >= 80).length,
   smoke: ok.filter((r) => r.a.plan.bms.recirculate_at).length,
   fire50: ok.filter((r) => r.a.plan.confidence.fire && r.a.plan.confidence.fire.nearest_km <= 50).length,
   launch: ok.filter((r) => r.a.dispatch.reading_advised).length,
-  fallback: ok.filter((r) => r.a.fallback).length,
+  held: ok.filter((r) => r.a.fallback?.air === "monitor").length,
+  noAir: ok.filter((r) => r.a.fallback?.air === "none").length,
+  nws: ok.filter((r) => r.a.fallback?.temp === "nws").length,
   fires: fires.length,
 };
 // A count of zero is good news only when every city was read; the rest are named beside it.
+const failed = rows.length - ok.length;
 const gaps = {
-  hot: ok.filter((r) => !r.a.home?.heat_known).length,
-  smoke: ok.filter((r) => !r.a.home?.smoke_known).length,
-  fires: ok.filter((r) => !r.a.fires_checked).length,
+  hot: failed + ok.filter((r) => !r.a.home?.heat_known).length,
+  smoke: failed + ok.filter((r) => !r.a.home?.smoke_known).length,
+  fires: failed + ok.filter((r) => !r.a.checked.fires).length,
+  alerts: failed + ok.filter((r) => !r.a.checked.alerts).length,
 };
-const countBand = (count: number, gap: number, over: "fair" | "bad") => (count ? over : gap || !n.cities ? "quiet" : "good");
+const countBand = (count: number, gap: number, over: "fair" | "bad") => (count ? over : gap ? "quiet" : "good");
 const noData = (gap: number) => (gap ? ` · ${gap} no data` : "");
 const plants = (power as { kind: string; name: string; source: string; mw: string; lat: number; lon: number }[]).filter((p) => p.kind === "plant");
 const subs = (power as { kind: string }[]).filter((p) => p.kind === "substation").length;
@@ -107,8 +114,8 @@ const description =
         <div><b class={`num fg-${countBand(n.hot, gaps.hot, "fair")}`}>{n.hot}</b><span>reach 80 °F: pre-cool 13–16{noData(gaps.hot)}</span></div>
         <div><b class={`num fg-${countBand(n.smoke, gaps.smoke, "bad")}`}>{n.smoke}</b><span>get a smoke hour today{noData(gaps.smoke)}</span></div>
         <div><b class={`num fg-${countBand(n.fire50, gaps.fires, "bad")}`}>{n.fire50}</b><span>have a satellite fire within 50 km{noData(gaps.fires)}</span></div>
-        <div><b class="num">{n.fires}</b><span>VIIRS detections within 150 km, 24 h</span></div>
-        <div><b class="num">{alertsAll.length}</b><span>{alertsAll.length ? `NWS: ${alertsAll.join(", ")}` : "NWS alerts active"}</span></div>
+        <div><b class="num">{n.fires}{cut ? "+" : ""}</b><span>VIIRS detections within 150 km, 24 h{noData(gaps.fires)}</span></div>
+        <div><b class="num">{alertsAll.length}</b><span>{alertsAll.length ? `NWS: ${alertsAll.join(", ")}` : "NWS alerts active"}{noData(gaps.alerts)}</span></div>
       </div>
 
       {anchor && (
@@ -120,6 +127,8 @@ const description =
             lon={anchor.a.place.lon}
             name={anchor.a.place.name}
             fires={fires}
+            firesChecked={gaps.fires === 0 && !cut}
+            hoursIn={anchor.a.plan.hours.length}
             monitor={null}
             wind={anchor.a.wind}
             shift={anchor.a.shift}
@@ -149,24 +158,27 @@ const description =
                   <td>{city.name}</td>
                   <td class={`num fg-${peakBand(a.plan.peak_aqi, shiftAirKnown(a.plan), aqiStep)}`}>{peakText(a.plan.peak_aqi, shiftAirKnown(a.plan))}</td>
                   <td class={`num fg-${peakBand(a.plan.peak_temp_f, shiftHeatKnown(a.plan), heatStep)}`}>{peakText(a.plan.peak_temp_f, shiftHeatKnown(a.plan))}</td>
-                  <td class={a.dispatch.reading_advised ? "fg-bad" : a.fires_checked ? "" : "fg-quiet"}>
-                    {a.plan.confidence.fire ? `${Math.round(a.plan.confidence.fire.nearest_km)} km ${a.plan.confidence.fire.direction}` : a.fires_checked ? "none in 200 km" : "no data"}
+                  <td class={a.dispatch.reading_advised ? "fg-bad" : a.checked.fires ? "" : "fg-quiet"}>
+                    {a.plan.confidence.fire ? `${Math.round(a.plan.confidence.fire.nearest_km)} km ${a.plan.confidence.fire.direction}${a.checked.fires ? "" : ", list incomplete"}` : a.checked.fires ? "none in 200 km" : "no data"}
                   </td>
-                  <td>{(() => { const w = meanWind(a); return w ? `${w.from} ${w.kmh} km/h` : "–"; })()}</td>
+                  <td>{(() => { const w = meanWind(a); return w ? `${w.from} ${w.kmh} km/h${w.part}` : "no data"; })()}</td>
                   <td class={a.home?.heat_known ? "" : "fg-quiet"}>{a.home?.precool ? `${a.home.precool.start}:00–${a.home.precool.end}:00` : a.home?.heat_known ? "not needed" : "no data"}</td>
-                  <td class={a.home?.close_windows_at ? "fg-bad" : a.home?.smoke_known ? "" : "fg-quiet"}>{a.home?.close_windows_at ? `from ${clock(a.home.close_windows_at)}` : a.home?.smoke_known ? "open" : "no data"}</td>
-                  <td class={a.dispatch.reading_advised ? "fg-bad" : a.fires_checked ? "" : "fg-quiet"}>{a.dispatch.reading_advised ? `advised, fire at ${a.dispatch.bearing_deg}°` : a.fires_checked ? "not needed" : "no data"}</td>
+                  <td class={a.home?.close_windows_at ? "fg-bad" : a.home?.smoke_known ? "" : "fg-quiet"}>{a.home?.close_windows_at ? `from ${clock(a.home.close_windows_at)}${a.plan.bms.unknown_at.length ? `, no data ${unknownText(a.plan)}` : ""}` : a.home?.smoke_known ? "open" : "no data"}</td>
+                  <td class={a.dispatch.reading_advised ? "fg-bad" : a.checked.fires && shiftAirKnown(a.plan) ? "" : "fg-quiet"}>{a.dispatch.reading_advised ? `advised, fire at ${a.dispatch.bearing_deg}°` : !shiftAirKnown(a.plan) ? "before heavy work: no forecast" : a.checked.fires ? "not needed" : "no data"}</td>
                   <td><a href={paths.crewPlan(`${city.lat},${city.lon}`, undefined, "07-17")}>open</a></td>
                 </tr>
               ) : (
-                <tr><td>{city.name}</td><td colspan="8" class="fg-fair">forecast did not answer</td></tr>
+                <tr><td>{city.name}</td><td colspan="8" class="fg-quiet">no data: the forecast did not answer</td></tr>
               ),
             )}
           </tbody>
         </table>
-        {n.fallback > 0 && (
+        {n.held + n.noAir + n.nws > 0 && (
           <p class="crew-legend">
-            {n.fallback} of {n.cities} plans hold the nearest monitor’s reading because the forecast service is rate-limited right now; temperatures and wind are the National Weather Service forecast.
+            The forecast service did not answer for every city.
+            {n.held > 0 && ` ${n.held} of ${n.cities} plans hold the nearest monitor’s last reading, which is not a forecast.`}
+            {n.noAir > 0 && ` ${n.noAir} have no air data at all.`}
+            {n.nws > 0 && ` ${n.nws} take temperature and wind from the National Weather Service.`}
           </p>
         )}
       </div>

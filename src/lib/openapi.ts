@@ -144,16 +144,18 @@ export function openapiSpec() {
           description:
             "`place` is the resolved place: name, town, state, `country` (ISO 3166-1 alpha-2) and `tz`, the IANA zone every hour in the " +
             "answer is written in (the place's own; `place` may be any town on Earth or `lat,lon`). `plan.jurisdiction` is the rulebook " +
-            "applied: US-CA in California, null everywhere else today, where `plan.actions` is empty and `home` is null. " +
-            "`plan.hours` is the NowCast AQI and temperature by hour; `plan.actions` the hour each rule starts; " +
-            "`plan.bms` when a building closes outside air; `home` the pre-cool hours before the 16–21 E-TOU-C peak " +
+            "applied: US-CA in California, TR in Turkey, null elsewhere, where `plan.actions` is empty because nothing was checked; `home` is California only. " +
+            "`plan.hours` is the NowCast AQI and temperature by hour: `metrics.pm25_ugm3` is that hour's own forecast, and without it `us_aqi_pm25`, if there is one, is carried from earlier " +
+            "hours or a held monitor reading, which can warn but not clear; `plan.actions` the hour each rule starts, " +
+            "with rule `plan` for each window for heavy work and `no-data` for hours that could not be checked; " +
+            "`plan.bms` when a building closes outside air, `resume_at` the start of the day's last clear stretch (no smoke or gap after it) and `unknown_hours` the hours of the whole day, not of the shift, without a PM2.5 forecast (`unknown_at` as [first, last] runs); `home` the pre-cool hours before the 16–21 E-TOU-C peak " +
             "and the smoke hour for windows; `alerts` active NWS alerts; `wind` by hour; `fires_near` VIIRS " +
-            "detections within 150 km, `fires_checked` false when that list is missing or does not cover the place; `home.heat_known` and " +
-            "`home.smoke_known` false when a null there means no data; `dispatch.reading_advised` whether a worksite reading is advised, with the bearing and distance to the nearest fire within 50 km " +
+            "detections within 150 km, nearest first, 400 at most (`fires_near_total` counts them all), `checked.fires`, `checked.alerts` and `checked.monitors` false when that source did not answer or does not cover the place, so an empty list is unknown; `home.heat_known` and " +
+            "`home.smoke_known` false when a null there means no data; `dispatch.reading_advised` whether a worksite reading is advised, with the bearing and distance to the nearest fire within 50 km, `dispatch.known` false when no advice only means the fire list was missing or partial " +
             "(`dispatch.sensor` launch | standby is the same fact in the first clients' words, deprecated); " +
             "`grid_co2` (California only) the CAISO grid's typical carbon intensity by hour, `g_per_kwh` keyed \"00\"–\"23\", the median of the " +
             "last 7 days (`days`, `basis`), a pattern rather than a forecast, `null` elsewhere. " +
-            "`fallback` is set when the forecast was held at the nearest monitor.",
+            "`fallback` is set when an upstream was down: `air` monitor means the last reading is held for every hour and clears none of them, `air` none that only the heat rules ran, open-meteo that only the weather came from elsewhere; `temp` names the temperature source.",
           parameters: [
             { name: "place", in: "query", required: true, schema: { type: "string" }, description: "Town name anywhere (\"Fresno\", \"Paris, France\") or `lat,lon`" },
             { name: "date", in: "query", schema: { type: "string", format: "date" }, description: "Defaults to today before noon in the place's zone, tomorrow after" },

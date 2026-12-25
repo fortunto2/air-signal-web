@@ -7,7 +7,7 @@
  * JavaScript and for a crawler alike. The maths is `airq-core` (`crew.rs`) through `lib/crew.ts`;
  * this file only lays it out. With no `place` the page plans Antalya, so it is never empty.
  */
-import { peakBand, peakText, precoolText, quietShift, shiftAirKnown, shiftHeatKnown, ventilationText, windowsText } from "../lib/crew-signals";
+import { airRead, FIRES_INCOMPLETE, noAlertsText, noMonitorNear, peakBand, peakText, precoolText, quietShift, shiftAirKnown, shiftHeatKnown, ventilationText, windowsText } from "../lib/crew-signals";
 import Layout from "../layouts/Layout.astro";
 import Bar from "../components/Bar.astro";
 import CrewMap from "../components/CrewMap.tsx";
@@ -69,7 +69,7 @@ try {
   }
 } catch (e) {
   failure = /no ground monitor/.test(String(e))
-    ? "The air forecast service is down right now and there is no ground monitor within 100 km of this place. Try the nearest town in the valley."
+    ? "The air forecast service is down right now and we have no ground monitor reading for this place. Try the nearest town."
     : "The forecast service did not answer. Try again in a minute.";
   Astro.response.status = 502;
 }
@@ -118,11 +118,12 @@ const madeAt = ptTime(new Date().toISOString());
 const determination = (() => {
   if (!answer || !plan) return "";
   const g = plan.confidence.ground;
-  const fire = plan.confidence.fire && plan.confidence.fire.nearest_km <= 50 ? ` VIIRS fire ${Math.round(plan.confidence.fire.nearest_km)} km ${plan.confidence.fire.direction}: a worksite reading is advised.` : answer.fires_checked ? "" : " The satellite fire list was not available for this place.";
+  const fire = plan.confidence.fire && plan.confidence.fire.nearest_km <= 50 ? ` VIIRS fire ${Math.round(plan.confidence.fire.nearest_km)} km ${plan.confidence.fire.direction}: a worksite reading is advised.` : answer.checked.fires ? "" : " The satellite fire list was not available for this place.";
   if (answer.fallback?.air === "monitor") return `Held at the ground monitor ${answer.fallback.monitor} (latest reading); forecast service unavailable.${fire}`;
-  if (answer.fallback?.air === "none") return `No air forecast and no ground monitor within 100 km: the smoke rules could not be checked.${fire}`;
-  const check = g ? `, checked against AirNow monitor ${g.nearest}, ${g.nearest_km} km (${g.pm25} µg/m³ at ${g.time.slice(11, 16)})` : ", no AirNow monitor within 25 km";
-  return `Forecast PM2.5 (Open-Meteo CAMS) as an EPA NowCast${check}.${fire}`;
+  if (answer.fallback?.air === "none") return `No air forecast and no ground monitor reading: the smoke rules could not be checked.${fire}`;
+  const check = g ? `, checked against AirNow monitor ${g.nearest}, ${g.nearest_km} km (${g.pm25} µg/m³ at ${g.time.slice(11, 16)})` : noMonitorNear(plan) ? ", no AirNow monitor within 25 km" : ", not compared with a ground monitor";
+  const holes = shiftAirKnown(plan) ? "" : " Hours without a forecast were not determined.";
+  return `Forecast PM2.5 (Open-Meteo CAMS) as an EPA NowCast${check}.${holes}${fire}`;
 })();
 
 const description =
@@ -219,7 +220,7 @@ const schema = [
                 {answer.fallback.air === "monitor"
                   ? `The air forecast service is down right now, so this plan holds the air at the nearest ground monitor’s latest reading (${answer.fallback.monitor}) instead of forecasting it`
                   : answer.fallback.air === "none"
-                    ? "The air forecast service is down right now and there is no ground monitor within 100 km, so the smoke rules are not checked"
+                    ? "The air forecast service is down right now and we have no ground monitor reading for this place, so the smoke rules are not checked"
                     : "The weather forecast service is down right now"}
                 {answer.fallback.temp === "nws" ? "; temperatures are the National Weather Service forecast" : answer.fallback.temp === "met-norway" ? "; temperatures are MET Norway’s forecast" : answer.fallback.temp === "none" ? "; no temperature forecast was available" : ""}.
                 Check again before the afternoon.
@@ -240,21 +241,22 @@ const schema = [
               </p>
             )}
             <div class="crew-check">
-              <span class={`crew-level fg-${LEVEL[plan.confidence.level].band}`}>{LEVEL[plan.confidence.level].label}</span>
+              <span class={`crew-level fg-${LEVEL[plan.confidence.level].band}`}>{answer.fallback?.air === "monitor" ? "Held at a monitor’s last reading, not a forecast" : answer.fallback?.air === "none" ? "No air data" : LEVEL[plan.confidence.level].label}</span>
               {plan.confidence.notes.map((n) => <p class={n.startsWith("Active fire") ? "crew-fire" : ""}>{n}</p>)}
               {!plan.confidence.fire || plan.confidence.fire.nearest_km > 50 ? (
                 <p>
                   {plan.confidence.fire
                     ? `Nearest VIIRS fire detection is ${Math.round(plan.confidence.fire.nearest_km)} km ${plan.confidence.fire.direction} (last 24 h).`
-                    : answer.fires_checked
+                    : answer.checked.fires
                       ? "No VIIRS fire detections within about 200 km in the last 24 h."
                       : "No data on fires: the satellite list did not load or does not cover this place. Check the sky."}
                 </p>
               ) : null}
+              {plan.confidence.fire && !answer.checked.fires && <p>{FIRES_INCOMPLETE}</p>}
               <p class={answer.alerts.some((a) => /Red Flag|Heat|Air Quality|Smoke/i.test(a.event)) ? "crew-fire" : ""}>
                 {answer.alerts.length
                   ? `National Weather Service alerts here now: ${answer.alerts.map((a) => a.event + (a.ends ? ` until ${a.ends.slice(5, 16).replace("T", " ")}` : "")).join("; ")}.`
-                  : "No National Weather Service alerts for this place right now (Red Flag Warning, Heat Advisory, Air Quality Alert)."}
+                  : noAlertsText(answer.checked, answer.place.country)}
               </p>
             </div>
 
@@ -279,11 +281,12 @@ const schema = [
               {plan.hours.map((h) => (
                 <div role="row">
                   <span role="cell" class="num t">{clock(h.time)}</span>
-                  <span role="cell" class={`num scale-${aqiBand(h.metrics.us_aqi_pm25 ?? null)} chipcell`}>
-                    {h.metrics.us_aqi_pm25 ?? "–"}
-                  </span>
+                  {(() => {
+                    const b = peakBand(h.metrics.us_aqi_pm25 ?? null, airRead(h), aqiBand);
+                    return <span role="cell" class={`num scale-${b} chipcell`} title={airRead(h) ? undefined : "No forecast for this hour"}>{b === "quiet" ? <small>no data</small> : h.metrics.us_aqi_pm25}</span>;
+                  })()}
                   <span role="cell" class={`num fg-${heatBand(h.metrics.temp_f)}`}>
-                    {h.metrics.temp_f === undefined ? "–" : `${Math.floor(h.metrics.temp_f)}°`}
+                    {h.metrics.temp_f === undefined ? <small>no data</small> : `${Math.floor(h.metrics.temp_f)}°`}
                   </span>
                   {home && (() => {
                     const hour = Number(h.time.slice(11, 13));
@@ -315,6 +318,9 @@ const schema = [
                 lon={answer.place.lon}
                 name={answer.place.name}
                 fires={answer.fires_near}
+                firesChecked={answer.checked.fires}
+                firesTotal={answer.fires_near_total}
+                hoursIn={plan.hours.length}
                 monitor={plan.confidence.ground && plan.confidence.ground.nearest_lat !== undefined && plan.confidence.ground.nearest_lon !== undefined
                   ? { lat: plan.confidence.ground.nearest_lat, lon: plan.confidence.ground.nearest_lon, name: plan.confidence.ground.nearest, pm25: plan.confidence.ground.pm25 }
                   : null}
@@ -346,8 +352,8 @@ const schema = [
                     <path d="M12 11 V22" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
                   </svg>
                   <span>
-                    {answer.fires_checked
-                      ? <>No worksite reading needed{answer.dispatch.distance_km !== null ? <>: nearest fire <span class="num">{answer.dispatch.distance_km}</span> km</> : ": no fire within about 200 km"}</>
+                    {answer.checked.fires
+                      ? <>{shiftAirKnown(plan) ? "No fire close enough to ask for a worksite reading" : "Hours of the shift have no air forecast, so measure on site before heavy work. No fire close enough to ask for a reading by itself"}{answer.dispatch.distance_km !== null ? <>: nearest fire <span class="num">{answer.dispatch.distance_km}</span> km</> : ": no fire within about 200 km"}</>
                       : "No data on nearby fires: the satellite list did not load or does not cover this place. If you see or smell smoke, take a reading."}
                   </span>
                 </div>
@@ -370,7 +376,7 @@ const schema = [
               {home ? (
                 <>
                   <p>
-                    {precoolText(home)} {windowsText(plan, "; a closed house runs the air conditioner longer, so the pre-cooling matters more")}
+                    {precoolText(home)} {windowsText(plan, home.precool ? "; a closed house runs the air conditioner longer, so the pre-cooling matters more" : "")}
                   </p>
                   <div class="eyebrow" style="margin-top:14px">Backup battery · {backup?.hours} h</div>
                   <table class="crew-battery">
@@ -527,9 +533,10 @@ const schema = [
         </p>
         <p>
           The smoke forecast comes from CAMS, a model with grid cells about 40 km wide, and it runs
-          low right next to a fire. So every plan is checked two ways. NASA’s VIIRS satellites flag
+          low right next to a fire. So a plan is checked two ways where there is something to check it with;
+          a source that did not answer or does not reach the place is named on the plan. NASA’s VIIRS satellites flag
           active fires twice a day, and a detection within 50 km gets a warning. The latest hour from
-          AirNow’s regulatory monitors within 25 km is compared with the model: if they disagree by
+          AirNow’s regulatory monitors within 25 km (United States only) is compared with the model: if they disagree by
           more than 1.5×, the forecast is scaled toward the monitor around that hour, and the
           correction fades over about 12 hours. If you can see smoke, trust your eyes over this page.
         </p>
@@ -658,9 +665,10 @@ const schema = [
       });
       const d = await res.json();
       if (d.error) throw new Error(d.error);
-      const pct = Math.round((d.smoke ?? 0) * 100);
-      let line = `${d.verdict} Smoke ${pct}%.`;
+      let line = d.verdict;
+      if (d.smoke != null) line += ` Smoke ${Math.round(d.smoke * 100)}%.`;
       if (d.model?.aqi != null) line += ` Forecast for this hour: AQI ${d.model.aqi}.`;
+      else if (d.model) line += " No air forecast for this hour to compare with.";
       if (d.looks_worse_than_model) line += " Looks worse than the forecast: report it below.";
       out.textContent = line;
       out.dataset.call = d.smoke_call;
@@ -724,7 +732,9 @@ const schema = [
   }
   .crew-peaks {
     display: flex;
-    gap: 22px;
+    flex-wrap: wrap;
+    justify-content: end;
+    gap: 10px 22px;
   }
   .crew-peaks > span {
     display: flex;
@@ -1175,6 +1185,12 @@ const schema = [
     }
     .crew-actions .cite {
       grid-column: 2;
+    }
+    .crew-peaks {
+      justify-content: start;
+    }
+    .crew-peaks > span {
+      align-items: start;
     }
     .crew-head {
       flex-direction: column;

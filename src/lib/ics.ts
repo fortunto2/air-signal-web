@@ -10,6 +10,7 @@
  */
 
 import type { CrewAction, CrewAnswer } from "./crew";
+import { gapBeside, shiftAirKnown, shiftHeatKnown } from "./crew-signals";
 import { PACIFIC, zonedToUtc } from "./tz";
 
 const hh = (h: number) => String(h).padStart(2, "0");
@@ -61,6 +62,9 @@ export function planEvents(answer: CrewAnswer): IcsEvent[] {
       end: shift.end,
     });
   }
+  // Without a rulebook the engine names no gaps, so the calendar would be silent about them.
+  if (plan.jurisdiction === null && !(shiftAirKnown(plan) && shiftHeatKnown(plan)))
+    out.push({ summary: "No data for part of the shift: measure on site", description: "Some hours have no air or temperature forecast. Unknown, not clear.", ...shift });
   if (home?.precool)
     out.push({
       summary: `Pre-cool ${hh(home.precool.start)}–${hh(home.precool.end)}`,
@@ -70,7 +74,7 @@ export function planEvents(answer: CrewAnswer): IcsEvent[] {
   if (home)
     out.push({
       summary: `TOU peak ${hh(home.peak_price.start)}–${hh(home.peak_price.end)}`,
-      description: `${home.peak_price.tariff}: peak electricity price every day. ${home.close_windows_at ? `Smoke: windows shut and HVAC on recirculate from ${home.close_windows_at.slice(11, 16)}.` : ""}`.trim(),
+      description: `${home.peak_price.tariff}: peak electricity price every day. ${home.close_windows_at ? `Smoke: windows shut and HVAC on recirculate from ${home.close_windows_at.slice(11, 16)}.${gapBeside(plan)}` : home.smoke_known ? "" : "No air forecast for part of the day: check the air outside before opening windows."}`.trim(),
       ...home.peak_price,
     });
   return out.sort((a, b) => a.start - b.start);
@@ -104,6 +108,12 @@ function fold(line: string): string {
 /** `2026-10-25`, hour 7 in the zone → `20261025T140000Z`. */
 const stampUtc = (day: string, hour: number, tz: string) => zonedToUtc(day, hour, tz).toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
 
+/** The instant an event ends. An hour lasts an hour even where the next hour's name does not exist (spring) or comes later (autumn). */
+const endUtc = (day: string, hour: number, tz: string) => {
+  const at = Math.max(zonedToUtc(day, hour, tz).getTime(), zonedToUtc(day, hour - 1, tz).getTime() + 3_600_000);
+  return new Date(at).toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
+};
+
 /** The whole calendar, CRLF-terminated. `url` is the plan page the events point back to. */
 export function planIcs(answer: CrewAnswer, url: string, now = new Date()): string {
   const tz = answer.place.tz ?? PACIFIC;
@@ -124,7 +134,7 @@ export function planIcs(answer: CrewAnswer, url: string, now = new Date()): stri
       `UID:crew-${answer.date}-${answer.place.lat.toFixed(3)}-${answer.place.lon.toFixed(3)}-${i}@airsignal.app`,
       `DTSTAMP:${stamp}`,
       `DTSTART:${stampUtc(answer.date, e.start, tz)}`,
-      `DTEND:${stampUtc(answer.date, e.end, tz)}`,
+      `DTEND:${endUtc(answer.date, e.end, tz)}`,
       `SUMMARY:${esc(e.summary)}`,
       `DESCRIPTION:${esc(`${e.description} Plan: ${url}`)}`,
       `LOCATION:${esc(where)}`,

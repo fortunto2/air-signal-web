@@ -18,3 +18,8 @@ test("ideal runs become clock windows", () => {
   ]);
   assert.deepEqual(sprayWindows([h(7, 1), h(8, 15)]), []);
 });
+
+test("an hour without a wind forecast ends the window", () => {
+  const at = (h: string) => ({ time: `2026-11-04T${h}:00`, kmh: 5 });
+  assert.deepEqual(sprayWindows([at("07"), at("09")]), [{ from: "07:00", to: "08:00" }, { from: "09:00", to: "10:00" }]);
+});

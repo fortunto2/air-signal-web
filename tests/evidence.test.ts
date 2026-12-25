@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { evidenceAt } from "../src/lib/evidence";
+import { evidenceAt, uncheckedText } from "../src/lib/evidence";
 import type { CrewAnswer } from "../src/lib/crew";
 
 function answer(): CrewAnswer {
@@ -15,14 +15,15 @@ function answer(): CrewAnswer {
     plan: {
       jurisdiction: "US-CA", hours, actions: [], peak_aqi: 63, peak_temp_f: 83,
       confidence: { level: "model-adjusted", fire: { nearest_km: 9.4, direction: "NW", bearing_deg: 333, within_50km: 4 }, ground: null, notes: [] },
-      bms: { threshold_aqi: 151, recirculate_at: null, resume_at: null, peak_aqi: 63, reason: "" },
+      bms: { threshold_aqi: 151, recirculate_at: null, resume_at: null, peak_aqi: 63, unknown_hours: 0, unknown_at: [], reason: "" },
     },
     alerts: [],
     home: null,
-    dispatch: { sensor: "launch", reading_advised: true, bearing_deg: 333, distance_km: 9.4, detections_50km: 4, reason: "" },
+    dispatch: { sensor: "launch", reading_advised: true, known: true, bearing_deg: 333, distance_km: 9.4, detections_50km: 4, reason: "" },
     wind: hours.map((h, i) => ({ time: h.time, dir_deg: 100 + i, kmh: 5 })),
     fires_near: [],
-    fires_checked: true,
+    fires_near_total: 0,
+    checked: { fires: true, alerts: true, monitors: true },
     grid_co2: null,
   };
 }
@@ -42,4 +43,14 @@ test("an hour the plan does not cover gives absent metrics and wind, never zero"
   assert.equal(e.metrics, null);
   assert.equal(e.wind, null);
   assert.equal(e.fire?.nearest_km, 9.4);
+});
+
+test("the evidence keeps what could not be checked, and an old report claims nothing about it", () => {
+  const a = answer();
+  a.checked = { fires: false, alerts: true, monitors: false };
+  a.fallback = { air: "monitor", monitor: "X, 60 km", temp: "nws", reason: "" };
+  a.plan.confidence.ground = null;
+  assert.equal(uncheckedText(evidenceAt(a, "2026-10-25T06:00")).length, 3);
+  assert.deepEqual(uncheckedText(evidenceAt(answer(), "2026-10-25T06:00")), []);
+  assert.deepEqual([uncheckedText({}), uncheckedText(null)], [[], []]);
 });

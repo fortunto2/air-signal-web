@@ -5,7 +5,7 @@
  * The rule texts themselves come from the rulebook (airq-core `rulebooks/tr.json`), in Turkish.
  */
 import type { CrewAnswer } from "../lib/crew";
-import { peakBand } from "../lib/crew-signals";
+import { noMonitorNear, peakBand, quietShiftTr } from "../lib/crew-signals";
 import { trIndex, TR_BANDS } from "../lib/tr-index";
 import { sprayClass, sprayWindows } from "../lib/spray";
 
@@ -17,25 +17,27 @@ interface Props {
 const { answer, compact = false } = Astro.props;
 const plan = answer.plan;
 const clock = (t: string) => t.slice(11, 16);
-const round = (v: number | undefined) => (v === undefined ? "–" : String(Math.round(v)));
+const round = (v: number | undefined) => (v === undefined ? "veri yok" : String(Math.round(v)));
 const peakHeat = plan.hours.reduce<number | undefined>((m, h) => {
-  const v = h.metrics.heat_index_c ?? h.metrics.temp_c;
+  const v = h.metrics.heat_index_c;
   return v === undefined ? m : m === undefined ? v : Math.max(m, v);
 }, undefined);
 const worst = plan.hours.reduce<ReturnType<typeof trIndex>>((w, h) => {
   const i = trIndex(h.metrics.pm10_24h_ugm3);
-  return i && (!w || i.index > w.index) ? i : w;
+  // An average carried over an hour with no reading may warn; it is not that hour's good index.
+  const says = i && peakBand(i.index, h.metrics.pm10_ugm3 !== undefined, () => i.band) !== "quiet";
+  return says && (!w || i.index > w.index) ? i : w;
 }, null);
 const heatBand = (c: number | undefined) =>
   // The rulebook's three heat steps (NWS categories): 26.7, 32.2, 39.4 °C.
   c === undefined ? "quiet" : c >= 39.4 ? "bad" : c >= 32.2 ? "poor" : c >= 26.7 ? "fair" : "good";
 // A peak over some of the hours is good news about those hours only.
 const heatRead = plan.hours.length > 0 && plan.hours.every((h) => h.metrics.heat_index_c !== undefined);
-const dustRead = plan.hours.length > 0 && plan.hours.every((h) => h.metrics.pm10_24h_ugm3 !== undefined);
-const airRead = plan.hours.length > 0 && plan.hours.every((h) => h.metrics.pm25_ugm3 !== undefined);
+const dustRead = plan.hours.length > 0 && plan.hours.every((h) => h.metrics.pm10_24h_ugm3 !== undefined && h.metrics.pm10_ugm3 !== undefined);
 const partial = (all: boolean) => (all ? "" : ", bazı saatlerde veri yok");
 const windows = sprayWindows(answer.wind);
 const windAt = new Map(answer.wind.map((w) => [w.time, w.kmh]));
+const FIRES_INCOMPLETE = " Uydu listesi eksik: daha yakında ya da başka yangınlar olabilir.";
 const SPRAY_TR = { calm: "durgun", ideal: "uygun", "no-herbicide": "herbisit yok", windy: "rüzgârlı" } as const;
 const fire = plan.confidence.fire;
 const fireNear = !!fire && fire.nearest_km <= 50;
@@ -65,11 +67,11 @@ const LEVEL = {
   {answer.fallback ? (
     <p class="trp-note">
       {answer.fallback.air === "none"
-        ? "Hava kalitesi tahmini şu an alınamıyor ve 100 km içinde yer istasyonu yok: bu planda yalnızca sıcaklık kuralları çalışıyor."
+        ? "Hava kalitesi tahmini şu an alınamıyor ve burası için yer istasyonu ölçümü de yok: bu planda yalnızca sıcaklık kuralları çalışıyor."
         : answer.fallback.air === "monitor"
           ? `Hava kalitesi tahmini şu an alınamıyor; hava, en yakın istasyonun son ölçümünde (${answer.fallback.monitor}) sabit tutuldu.`
           : "Hava durumu tahmini şu an alınamıyor."}
-      {answer.fallback.temp === "met-norway" ? " Sıcaklık ve nem MET Norway tahmininden." : answer.fallback.temp === "none" ? " Sıcaklık tahmini de yok." : ""}
+      {answer.fallback.temp === "met-norway" ? " Sıcaklık ve nem MET Norway tahmininden." : answer.fallback.temp === "nws" ? " Sıcaklık ABD Ulusal Hava Servisi (NWS) tahmininden." : answer.fallback.temp === "none" ? " Sıcaklık tahmini de yok." : ""}
     </p>
   ) : null}
 
@@ -77,7 +79,7 @@ const LEVEL = {
     {plan.actions.length === 0 && (
       <li>
         <span class="num">gün boyu</span>
-        <span>{heatRead && dustRead && airRead ? "Vardiyada hiçbir eşik aşılmıyor. Normal çalışma." : "Vardiyanın bazı saatleri için veri yok: bilinmiyor, temiz sayılmaz. Sahada ölçün."}</span>
+        <span>{quietShiftTr(plan)}</span>
         <span />
       </li>
     )}
@@ -111,6 +113,8 @@ const LEVEL = {
         <tbody>
           {plan.hours.map((h) => {
             const i = trIndex(h.metrics.pm10_24h_ugm3);
+            const dust = i ? peakBand(i.index, h.metrics.pm10_ugm3 !== undefined, () => i.band) : "quiet";
+            const kmh = windAt.get(h.time);
             return (
               <tr>
                 <td class="num">{clock(h.time)}</td>
@@ -119,8 +123,8 @@ const LEVEL = {
                 <td class={`num fg-${heatBand(h.metrics.heat_index_c)}`}>{round(h.metrics.heat_index_c)}</td>
                 <td class="num">{round(h.metrics.pm25_ugm3)}</td>
                 <td class="num">{round(h.metrics.pm10_ugm3)}</td>
-                <td class={`fg-${i?.band ?? "quiet"}`}>{i ? i.label : "–"}</td>
-                <td class="num" title={windAt.has(h.time) ? SPRAY_TR[sprayClass(windAt.get(h.time)!)] : ""}>{windAt.get(h.time) ?? "–"}</td>
+                <td class={`fg-${dust}`}>{i && dust !== "quiet" ? i.label : "veri yok"}</td>
+                <td class="num" title={kmh === undefined ? "" : SPRAY_TR[sprayClass(kmh)]}>{kmh ?? "veri yok"}</td>
               </tr>
             );
           })}
@@ -142,25 +146,43 @@ const LEVEL = {
         ? "Rüzgâr tahmini yok, ilaçlama penceresi hesaplanamadı."
         : windows.length
           ? `Rüzgâr 3–7 km/sa arasında: ${windows.map((w) => `${w.from}–${w.to}`).join(", ")}.`
-          : "Vardiyada rüzgârın 3–7 km/sa arasında kaldığı saat yok."}
+          : answer.wind.length < plan.hours.length
+            ? "Tahmini olan saatlerde rüzgârın 3–7 km/sa arasında kaldığı saat yok."
+            : "Vardiyada rüzgârın 3–7 km/sa arasında kaldığı saat yok."}
+      {answer.wind.length > 0 && answer.wind.length < plan.hours.length && ` Rüzgâr tahmini ${plan.hours.length} saatin yalnızca ${answer.wind.length} saati için var; öbür saatler bilinmiyor.`}
       {" "}FAO'nun yer ilaçlaması kılavuzuna göre 3 km/sa altında (durgun hava, sürüklenme ve inversiyon) ve 10 km/sa üstünde ilaçlama yapılmaz, 7–10 km/sa arasında herbisit atılmaz.
       Bağlayıcı olan ürünün etiketidir. Tahmin 10 metredeki rüzgâr; püskürtme yüksekliğinde rüzgâr daha zayıftır.
     </p>
   </div>
 
   <div class="trp-check">
-    <span class="eyebrow">{LEVEL[plan.confidence.level]}</span>
+    <span class="eyebrow">{answer.fallback?.air === "none" ? "Hava verisi yok" : answer.fallback?.air === "monitor" ? "İstasyonun son ölçümü, tahmin değil" : LEVEL[plan.confidence.level]}</span>
     <p>
       {g
         ? `${g.nearest} istasyonu (${Math.round(g.nearest_km)} km) saat ${clock(g.time)}’da PM2.5 ${g.pm25} µg/m³ ölçtü; model ${g.model_pm25} diyordu.`
-        : "25 km içinde modeli karşılaştıracak bir yer istasyonu yok: hava kalitesi değerleri CAMS modelinden (Open-Meteo)."}
+        : answer.fallback?.air === "none"
+          ? "Bu plan için hava kalitesi verisi yok."
+          : answer.fallback?.air === "monitor"
+            ? "Hava, istasyonun son ölçümünde sabit tutuldu; bu bir tahmin değil ve karşılaştırılacak bir model yok."
+            : noMonitorNear(plan)
+              ? "25 km içinde modeli karşılaştıracak bir yer istasyonu yok: hava kalitesi değerleri CAMS modelinden (Open-Meteo)."
+              : "Bu plan bir yer istasyonuyla karşılaştırılmadı: hava kalitesi değerleri CAMS modelinden (Open-Meteo)."}
     </p>
+    {answer.place.country === "US" && (
+      <p class={answer.alerts.length ? "trp-fire" : ""}>
+        {answer.alerts.length
+          ? `ABD Ulusal Hava Servisi (NWS) uyarıları: ${answer.alerts.map((a) => a.event).join("; ")}.`
+          : answer.checked.alerts
+            ? "ABD Ulusal Hava Servisi'nin (NWS) burası için etkin uyarısı yok."
+            : "ABD Ulusal Hava Servisi (NWS) uyarıları alınamadı: veri yok."}
+      </p>
+    )}
     <p class={fireNear ? "trp-fire" : ""}>
       {fire
         ? fireNear
-          ? `NASA uyduları son 24 saatte ${Math.round(fire.nearest_km)} km uzakta yangın gördü (50 km içinde ${fire.within_50km} tespit). Yangına bu kadar yakın yerde duman modeli olduğundan düşük gösterir: gökyüzüne bakın, duman görülüyorsa yukarıdaki PM2.5 kurallarını şimdiden uygulayın.`
-          : `En yakın uydu yangın tespiti ${Math.round(fire.nearest_km)} km uzakta (son 24 saat).`
-        : answer.fires_checked
+          ? `NASA uyduları son 24 saatte ${Math.round(fire.nearest_km)} km uzakta yangın gördü (50 km içinde ${fire.within_50km} tespit). Yangına bu kadar yakın yerde duman modeli olduğundan düşük gösterir: gökyüzüne bakın, duman görülüyorsa yukarıdaki PM2.5 kurallarını şimdiden uygulayın.${answer.checked.fires ? "" : FIRES_INCOMPLETE}`
+          : `En yakın uydu yangın tespiti ${Math.round(fire.nearest_km)} km uzakta (son 24 saat).${answer.checked.fires ? "" : FIRES_INCOMPLETE}`
+        : answer.checked.fires
           ? "Son 24 saatte yaklaşık 200 km içinde uydu yangın tespiti yok (NASA FIRMS)."
           : "Yangın verisi yok: uydu listesi alınamadı ya da burayı kapsamıyor. Gökyüzüne bakın."}
     </p>

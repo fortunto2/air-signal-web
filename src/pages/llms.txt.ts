@@ -107,10 +107,16 @@ problem is illegal (Labor Code §6310).
   with the bearing and distance to the nearest VIIRS fire within 50 km; the reading goes back through
   POST /api/crew/report). For a California place, \`grid_co2\`: the CAISO grid's typical CO₂ by hour in g/kWh,
   the median of the last 7 days (a pattern, not a forecast), from Today's Outlook every half hour. \`place\` may be
-  any town on Earth or \`lat,lon\`; every hour in the answer is in the place's own zone, \`place.tz\`. Outside
-  California there is no rulebook yet: \`plan.jurisdiction\` is null, \`plan.actions\` empty, \`home\` null.
+  any town on Earth or \`lat,lon\`; every hour in the answer is in the place's own zone, \`place.tz\`. Rulebooks
+  exist for California and Turkey; elsewhere \`plan.jurisdiction\` is null and \`plan.actions\` empty because nothing was
+  checked, not because all is clear. \`home\` is California only. Missing data is said, never implied: a \`no-data\` action
+  names shift hours that could not be checked, \`plan.bms.unknown_hours\` counts the hours of the whole day without a PM2.5
+  forecast, an hour without \`metrics.pm25_ugm3\` has no AQI, or one carried from earlier hours or a held monitor reading
+  (\`fallback.air\`: open-meteo, monitor or none; \`fallback.temp\` names the temperature source), which can warn but not clear, \`plan.bms.resume_at\` and \`home.open_windows_at\` start the day's last clear
+  stretch, \`checked\` (fires, alerts, monitors) and
+  \`dispatch.known\`, \`home.heat_known\`, \`home.smoke_known\` are false when an empty answer means unknown.
 - \`GET ${abs("/api/crew/plan.ics")}?place=Fresno&shift=07-17\` — the same plan as an iCalendar file
-  (text/calendar): the N95 hour, the shade-and-water hour, the heavy work window, pre-cool and the peak price.
+  (text/calendar): the N95 hour, the shade-and-water hour, the heavy work windows, hours without data, pre-cool and the peak price.
 - \`GET ${abs("/api/crew/places")}?q=fres\` — place suggestions
 - \`POST ${abs("/api/sky-check")}?place=…\` — raw \`image/jpeg\` body; a vision model's smoke call on a
   photo of the sky, compared with the forecast. Black out faces before sending.

@@ -16,8 +16,10 @@ import { slug } from "./site";
 import { getNearbyCities, type ReportKind } from "./db";
 import { typicalGridCo2, type GridCo2 } from "./grid-co2";
 import { median } from "./stats";
-import { evidenceAt } from "./evidence";
-import { dispatchFor, firmsFiles, homeSignal, parseFirms } from "./crew-signals";
+import { evidenceAt, uncheckedText } from "./evidence";
+import { engineHours, firmsFiles, hourKeys, nwsReading, parseAirNow, parseFirms, wallHours, windFor, type Weather } from "./crew-inputs";
+import { dispatchFor, forecastAqi, homeSignal, noMonitorText, type Checked } from "./crew-signals";
+import { smokeShare } from "./sky";
 import { jurisdictionFor, JURISDICTION_LANG } from "./jurisdiction";
 import { cachedJson, cell, upstreamFailures } from "./upstream-cache";
 import { forecastUrls } from "./forecast-urls";
@@ -72,10 +74,13 @@ export interface CrewPlan {
   bms: {
     threshold_aqi: number;
     recirculate_at: string | null;
+    /** Start of the day's last clear stretch: no smoke and no gap from here to midnight. */
     resume_at: string | null;
     peak_aqi: number | null;
-    /** Hours of the day with no PM2.5 forecast; absent from an engine built before it counted them. */
-    unknown_hours?: number;
+    /** Hours of the day with no PM2.5 forecast of their own. */
+    unknown_hours: number;
+    /** The same hours as unbroken runs, `[first, last]`. */
+    unknown_at: [string, string][];
     reason: string;
   };
 }
@@ -118,8 +123,10 @@ export interface CrewAnswer {
   wind: { time: string; dir_deg: number; kmh: number }[];
   /** VIIRS detections within about 150 km, [lat, lon], for the map; the engine sees the same list. */
   fires_near: [number, number][];
-  /** False when a satellite's list did not load or does not cover the place: then no fire above means unknown, not none. */
-  fires_checked: boolean;
+  /** How many there are within 150 km: more than the list when it was cut to the nearest. */
+  fires_near_total: number;
+  /** Which lookups were made: with `fires` false, no fire above means unknown, not none; `alerts` and `monitors` the same. */
+  checked: Checked;
   /**
    * The CAISO grid's typical carbon intensity by hour, g CO2/kWh: the median of the last seven days,
    * not a forecast. California places only; `null` elsewhere or before the cron has stored a day.
@@ -136,6 +143,8 @@ export interface CrewAnswer {
 export interface Dispatch {
   /** Whether a worksite PM2.5 reading is advised: a VIIRS fire within 50 km. */
   reading_advised: boolean;
+  /** False when the fire list was missing or partial and holds no near fire: `reading_advised` false is then unknown. */
+  known: boolean;
   /** @deprecated The same fact as `reading_advised`, in the words the first clients parse: launch = advised. */
   sensor: "launch" | "standby";
   bearing_deg: number | null;
@@ -165,20 +174,21 @@ export interface HomeSignal {
 }
 
 /** Active NWS alerts at a point: Red Flag Warnings, heat advisories, air quality alerts. Free, no key. */
-async function nwsAlerts(lat: number, lon: number, country: string | null): Promise<CrewAnswer["alerts"]> {
+async function nwsAlerts(lat: number, lon: number, country: string | null): Promise<{ list: CrewAnswer["alerts"]; checked: boolean }> {
   // weather.gov answers 404 for a point outside the US: asking costs a round trip and says nothing.
-  if (country && country !== "US") return [];
+  if (country && country !== "US") return { list: [], checked: false };
   const fc = await cached(
     `https://api.weather.gov/alerts/active?point=${lat.toFixed(4)},${lon.toFixed(4)}`,
     600,
     (t) => JSON.parse(t),
     { "User-Agent": "airsignal.app (info@superduperai.co)", Accept: "application/geo+json" },
   );
-  return (fc?.features ?? []).map((f: any) => ({
+  const list = (fc?.features ?? []).map((f: any) => ({
     event: String(f.properties?.event ?? "Alert"),
     onset: f.properties?.onset ?? null,
     ends: f.properties?.ends ?? f.properties?.expires ?? null,
   }));
+  return { list, checked: Array.isArray(fc?.features) };
 }
 
 /**
@@ -227,41 +237,11 @@ function km(lat1: number, lon1: number, lat2: number, lon2: number): number {
   return core().wasm_haversine(lat1, lon1, lat2, lon2);
 }
 
-/** `"a","b",""` → `["a","b",""]`. AirNow's files quote every field and never embed a quote. */
-const fields = (line: string) => line.slice(1, -1).split('","');
-
 /** VIIRS detections over the place's FIRMS region, last 24 h, both satellites, and whether both lists were read. */
 async function fetchFires(lat: number, lon: number): Promise<{ list: [number, number][]; checked: boolean }> {
-  const sets = await Promise.all(firmsFiles(lat, lon).map((u) => cached(u, 1800, parseFirms)));
-  return { list: sets.flatMap((s) => s ?? []), checked: sets.length > 0 && sets.every((s) => s !== null) };
-}
-
-interface Monitor {
-  name: string;
-  lat: number;
-  lon: number;
-  pm25: number;
-  utc: string;
-}
-
-/** One hour of every AirNow monitor that measured PM2.5. */
-function parseAirNow(text: string): Monitor[] {
-  const [head, ...rows] = text.trim().split("\n");
-  const cols = fields((head ?? "").trim());
-  const at = (c: string) => cols.indexOf(c);
-  const [name, la, lo, pm, measured, date, time] = [
-    "SiteName", "Latitude", "Longitude", "PM25", "PM25_Measured", "ValidDate", "ValidTime",
-  ].map(at);
-  const out: Monitor[] = [];
-  for (const row of rows) {
-    const p = fields(row.trim());
-    if (p[measured!] !== "1" || p[pm!] === "") continue;
-    const v = Number(p[pm!]);
-    if (!Number.isFinite(v) || v < 0) continue;
-    const [mm, dd, yyyy] = (p[date!] ?? "").split("/");
-    out.push({ name: p[name!]!, lat: Number(p[la!]), lon: Number(p[lo!]), pm25: v, utc: `${yyyy}-${mm}-${dd}T${p[time!]}:00Z` });
-  }
-  return out;
+  const { files, covers } = firmsFiles(lat, lon);
+  const sets = await Promise.all(files.map((u) => cached(u, 1800, parseFirms)));
+  return { list: sets.flatMap((s) => s?.list ?? []), checked: covers && sets.every((s) => s?.complete === true) };
 }
 
 const PT = new Intl.DateTimeFormat("en-US", { timeZone: CREW_TZ, dateStyle: "medium", timeStyle: "short" });
@@ -286,8 +266,11 @@ function localHour(utc: string, tz: string): string {
  * searched newest first, up to four hours back, for one where a nearby monitor has a value. Keyless; the hourly file is ~1 MB and cached at the edge.
  */
 async function fetchGround(lat: number, lon: number, tz: string, maxKm = 25, country: string | null = null) {
+  // "None nearby" needs a file that was read and no monitor standing there without a value.
+  let read = false;
+  let silent = false;
   // AirNow is the US network (plus a few embassies): a 1 MB file per hour is not worth reading for Antalya.
-  if (country && country !== "US") return null;
+  if (country && country !== "US") return { ground: null, checked: false };
   // All four candidate hours are requested at once (each is shared per isolate and edge-cached), then
   // read newest first: worst case one round trip instead of four sequential 8-second waits.
   const files = [1, 2, 3, 4].map((back) => {
@@ -297,16 +280,21 @@ async function fetchGround(lat: number, lon: number, tz: string, maxKm = 25, cou
   });
   for (const file of files) {
     const monitors = await file;
-    if (!monitors) continue;
-    const near = monitors
+    // A file with no monitors in it is a file that did not arrive.
+    if (!monitors?.length) continue;
+    read = true;
+    const around = monitors
       .filter((m) => Math.abs(m.lat - lat) < maxKm / 60 && Math.abs(m.lon - lon) < maxKm / 50)
       .map((m) => ({ ...m, km: km(lat, lon, m.lat, m.lon) }))
-      .filter((m) => m.km <= maxKm)
+      .filter((m) => m.km <= maxKm);
+    silent ||= around.length > 0;
+    const near = around
+      .flatMap((m) => (m.pm25 === null ? [] : [{ ...m, pm25: m.pm25 }]))
       .sort((a, b) => a.km - b.km)
       .slice(0, 3);
     // The newest file fills in over the next hour: a monitor can be listed with no value yet.
     if (near.length === 0) continue;
-    return {
+    const ground = {
       time: localHour(near[0]!.utc, tz),
       pm25: median(near.map((m) => m.pm25)),
       stations: near.length,
@@ -315,8 +303,9 @@ async function fetchGround(lat: number, lon: number, tz: string, maxKm = 25, cou
       nearest_lat: near[0]!.lat,
       nearest_lon: near[0]!.lon,
     };
+    return { ground, checked: true };
   }
-  return null;
+  return { ground: null, checked: read && !silent };
 }
 
 interface Hit {
@@ -462,8 +451,6 @@ export function parseShift(raw: string | null): { start: number; end: number } {
   return start < end && end <= 24 ? { start, end } : { start: 7, end: 17 };
 }
 
-const COMPASS16 = ["N","NNE","NE","ENE","E","ESE","SE","SSE","S","SSW","SW","WSW","W","WNW","NW","NNW"];
-
 /** Hourly temperature (°C) and wind by local hour from the National Weather Service: US only, free, no key. */
 async function nwsHourly(lat: number, lon: number, tz: string): Promise<Map<string, { c: number | null; dir: number | null; kmh: number | null }>> {
   const out = new Map<string, { c: number | null; dir: number | null; kmh: number | null }>();
@@ -473,22 +460,10 @@ async function nwsHourly(lat: number, lon: number, tz: string): Promise<Map<stri
   const url = point?.properties?.forecastHourly;
   const fc = url ? await get(url) : null;
   for (const p of fc?.properties?.periods ?? []) {
-    const f = Number(p.temperature);
-    const c = p.temperatureUnit === "F" ? ((f - 32) * 5) / 9 : f;
-    const mph = Number(String(p.windSpeed ?? "").split(" ")[0]);
-    const di = COMPASS16.indexOf(String(p.windDirection ?? ""));
-    out.set(localHour(new Date(p.startTime).toISOString(), tz), {
-      c: Math.round(c * 10) / 10,
-      dir: di >= 0 ? di * 22.5 : null,
-      kmh: Number.isFinite(mph) ? Math.round(mph * 1.609) : null,
-    });
+    const t = localHour(new Date(p.startTime).toISOString(), tz);
+    out.set(out.has(t) ? `${t}#1` : t, nwsReading(p));
   }
   return out;
-}
-
-export async function crewPlan(place: string, date: string, shift: Shift): Promise<CrewAnswer | null> {
-  const at = await geocode(place);
-  return at ? crewPlanAt(at, date, shift) : null;
 }
 
 export type PlanQuery =
@@ -527,7 +502,8 @@ async function metNorwayHourly(lat: number, lon: number, tz: string): Promise<Ma
   for (const p of fc?.properties?.timeseries ?? []) {
     const d = p?.data?.instant?.details ?? {};
     const n = (v: unknown) => (typeof v === "number" ? v : null);
-    out.set(localHour(String(p.time), tz), {
+    const t = localHour(String(p.time), tz);
+    out.set(out.has(t) ? `${t}#1` : t, {
       c: n(d.air_temperature),
       rh: n(d.relative_humidity),
       dir: n(d.wind_from_direction),
@@ -536,6 +512,9 @@ async function metNorwayHourly(lat: number, lon: number, tz: string): Promise<Ma
   }
   return out;
 }
+
+/** The most detections an answer carries, nearest first: a map with more is a smear. */
+export const FIRES_SHOWN = 400;
 
 export interface PlanOptions {
   /** Skip the D1 read for callers that discard the grid's carbon (a report's evidence). */
@@ -565,7 +544,7 @@ export async function crewPlanAt(at: CrewPlace, date: string, shift: Shift, opts
     tz = w?.body?.timezone || a?.body?.timezone || PACIFIC;
     at = { ...at, tz };
   }
-  const [[aqC, wxC], fires, ground, alerts, grid_co2] = await Promise.all([
+  const [[aqC, wxC], fires, { ground, checked: monitors }, alerts, grid_co2] = await Promise.all([
     forecasts,
     fetchFires(at.lat, at.lon),
     fetchGround(at.lat, at.lon, tz, 25, at.country),
@@ -577,53 +556,40 @@ export async function crewPlanAt(at: CrewPlace, date: string, shift: Shift, opts
   const aqR = aqC?.body;
   const wxR = wxC?.body;
   const staleHours = Math.max(aqC?.stale_hours ?? 0, wxC?.stale_hours ?? 0);
-  type Raw = { time: string; pm25: number | null; temp_c: number | null; rh: number | null; pm10: number | null };
-  let hours: Raw[];
+  const checked: Checked = { fires: fires.checked, alerts: alerts.checked, monitors };
+  let holding: number | null = null;
   let fallback: CrewAnswer["fallback"];
-  const wind = new Map<string, { dir_deg: number; kmh: number }>();
   // The weather fallback for every hour Open-Meteo did not give: NWS in the US, MET Norway elsewhere.
   const backupWx = !wxR
     ? at.country === "US" || (!at.country && at.state)
       ? new Map([...(await nwsHourly(at.lat, at.lon, tz))].map(([t, w]) => [t, { ...w, rh: null as number | null }]))
       : await metNorwayHourly(at.lat, at.lon, tz)
     : null;
-  if (wxR) {
-    (wxR.hourly.time as string[]).forEach((t, i) => {
-      const d = wxR.hourly.winddirection_10m?.[i];
-      const k = wxR.hourly.windspeed_10m?.[i];
-      if (typeof d === "number" && typeof k === "number") wind.set(t, { dir_deg: d, kmh: Math.round(k) });
-    });
-  } else {
-    for (const [t, w] of backupWx!) if (w.dir !== null && w.kmh !== null) wind.set(t, { dir_deg: w.dir, kmh: w.kmh });
-  }
-  const weatherAt = (time: string): { c: number | null; rh: number | null } => {
-    if (wxR) {
-      const i = (wxR.hourly.time as string[]).indexOf(time);
-      return i < 0 ? { c: null, rh: null } : { c: wxR.hourly.temperature_2m?.[i] ?? null, rh: wxR.hourly.relative_humidity_2m?.[i] ?? null };
-    }
-    const w = backupWx!.get(time);
-    return { c: w?.c ?? null, rh: w?.rh ?? null };
-  };
+  type Reading = Weather & { dir: number | null; kmh: number | null };
+  const n = (v: unknown) => (typeof v === "number" ? v : null);
+  const weather = new Map<string, Reading>(
+    wxR
+      ? hourKeys(wallHours(wxR.hourly.time, wxR.utc_offset_seconds, tz)).map((k, i) => {
+          const kmh = n(wxR.hourly.windspeed_10m?.[i]);
+          return [k, {
+            c: n(wxR.hourly.temperature_2m?.[i]), rh: n(wxR.hourly.relative_humidity_2m?.[i]),
+            dir: n(wxR.hourly.winddirection_10m?.[i]), kmh: kmh === null ? null : Math.round(kmh),
+          }];
+        })
+      : backupWx!,
+  );
   const tempSource = wxR ? "open-meteo" : backupWx!.size ? (at.country === "US" ? "nws" : "met-norway") : "none";
   if (aqR) {
-    hours = (aqR.hourly.time as string[]).map((time, i) => {
-      const w = weatherAt(time);
-      return { time, pm25: aqR.hourly.pm2_5[i] ?? null, pm10: aqR.hourly.pm10?.[i] ?? null, temp_c: w.c, rh: w.rh };
-    });
     if (!wxR) fallback = { air: "open-meteo", monitor: null, temp: tempSource, reason: upstreamFailures.get(wxUrl) ?? "weather forecast unavailable" };
   } else {
     // Open-Meteo shares a daily limit across Cloudflare's egress IPs and can refuse a whole day.
     // A safety tool must still answer: the air holds at the nearest monitor's reading (persistence,
-    // said on the page); with no monitor in reach the heat rules still run and the air is blank.
+    // said on the page). `held` tells the engine so: smoke now is worth an alarm, clean air now does
+    // not clear tomorrow's shift. With no monitor in reach the heat rules still run and the air is blank.
     const reason = upstreamFailures.get(aqUrl) ?? "air quality forecast unavailable";
-    const held = ground ?? (await fetchGround(at.lat, at.lon, tz, 100, at.country));
-    if (!held && tempSource === "none") throw new Error(`${reason}; no ground monitor within 100 km and no weather forecast to fall back on`);
-    const t0 = Math.floor(Date.now() / 3_600_000) * 3_600_000 - 36 * 3_600_000;
-    hours = Array.from({ length: 36 + 80 }, (_, k) => {
-      const time = localHour(new Date(t0 + k * 3_600_000).toISOString(), tz);
-      const w = weatherAt(time);
-      return { time, pm25: held?.pm25 ?? null, pm10: null, temp_c: w.c, rh: w.rh };
-    });
+    const held = ground ?? (await fetchGround(at.lat, at.lon, tz, 100, at.country)).ground;
+    if (!held && tempSource === "none") throw new Error(`${reason}; no ground monitor reading and no weather forecast to fall back on`);
+    holding = held?.pm25 ?? null;
     fallback = {
       air: held ? "monitor" : "none",
       monitor: held ? `${held.nearest}, ${held.nearest_km} km` : null,
@@ -631,33 +597,35 @@ export async function crewPlanAt(at: CrewPlace, date: string, shift: Shift, opts
       reason,
     };
   }
+  const input = engineHours(aqR ? { ...aqR.hourly, utc_offset_seconds: aqR.utc_offset_seconds } : null, weather, holding, date, tz);
   // Only detections that could matter: the US list runs to tens of thousands in fire season, and the
-  // engine looks no further than ~2° anyway.
-  const near = fires.list.filter(([la, lo]) => Math.abs(la - at.lat) < 2 && Math.abs(lo - at.lon) < 2.5);
+  // engine looks no further than 200 km.
+  const near = fires.list
+    .filter(([la]) => Math.abs(la - at.lat) < 2)
+    .map((f) => ({ f, km: km(at.lat, at.lon, f[0], f[1]) }))
+    .filter((x) => x.km <= 200)
+    .sort((a, b) => a.km - b.km);
   const jurisdiction = jurisdictionFor(at.country, at.state);
   const book = jurisdiction ? { jurisdiction } : { rulebook: NO_RULEBOOK };
   const out = JSON.parse(
-    core().wasm_crew_plan(JSON.stringify({ hours, date, ...shift, lat: at.lat, lon: at.lon, fires: near, ground, ...book, lang })),
+    core().wasm_crew_plan(JSON.stringify({ ...input, date, ...shift, lat: at.lat, lon: at.lon, fires: near.map((x) => x.f), ground, ...book, lang })),
   );
   if (out.error) throw new Error(out.error);
   out.jurisdiction = jurisdiction;
-  // With no forecast the "model" is the monitor itself; comparing them would claim a check that never ran.
-  if (fallback && !aqR) {
-    out.confidence.notes = (out.confidence.notes as string[]).map((n) =>
-      n.replace(/; the model had [\d.]+\..*$/, "; the plan holds this reading for every hour."),
-    );
-  }
+  out.confidence.notes = (out.confidence.notes as string[]).map((n) =>
+    n.startsWith("No ground monitor within")
+      ? noMonitorText(checked, at.country)
+      : fallback && !aqR
+        ? n.replace(/, but the forecast has no usable value for that hour: .*$/, "; the plan holds this reading for every hour, which is not a forecast.")
+        : n,
+  );
   const plan = out as CrewPlan;
-  const windOut = plan.hours.flatMap((h) => {
-    const w = wind.get(h.time);
-    return w ? [{ time: h.time, ...w }] : [];
-  });
+  const windOut = windFor(plan.hours, weather);
   // About 150 km: a plume drawn further than that is a guess, and the engine itself looks no further.
-  const fires_near = near
-    .filter(([la, lo]) => Math.abs(la - at.lat) < 1.35 && Math.abs(lo - at.lon) * Math.cos((at.lat * Math.PI) / 180) < 1.35)
-    .slice(0, 400);
+  const within = near.filter((x) => x.km <= 150);
+  const fires_near = within.slice(0, FIRES_SHOWN).map((x) => x.f);
   return {
-    place: at, date, shift, plan, alerts, home: jurisdiction === "US-CA" ? homeSignal(plan) : null, dispatch: dispatchFor(plan, fires.checked), wind: windOut, fires_near, fires_checked: fires.checked, grid_co2,
+    place: at, date, shift, plan, alerts: alerts.list, home: jurisdiction === "US-CA" ? homeSignal(plan) : null, dispatch: dispatchFor(plan, fires.checked), wind: windOut, fires_near, fires_near_total: within.length, checked, grid_co2,
     lang,
     ...(fallback ? { fallback } : {}),
     ...(staleHours > 0 ? { stale_hours: staleHours } : {}),
@@ -738,7 +706,7 @@ export function reportedFrom(
   // A sky-check result the phone attaches: kept as given, small fields only.
   const s = raw.sky && typeof raw.sky === "object" ? (raw.sky as Record<string, unknown>) : null;
   const sky = s
-    ? { smoke: Number(s.smoke) || 0, smoke_call: String(s.smoke_call ?? ""), verdict: String(s.verdict ?? "").slice(0, 200) }
+    ? { smoke: Number.isFinite(num(s.smoke)) ? num(s.smoke) : null, smoke_call: String(s.smoke_call ?? ""), verdict: String(s.verdict ?? "").slice(0, 200) }
     : null;
   return where || facing || sky ? { where, facing, sky } : null;
 }
@@ -750,7 +718,7 @@ export function describeFrom(from: ReturnType<typeof reportedFrom> | null | unde
   if (from.where) parts.push(`${from.where.lat.toFixed(3)}, ${from.where.lon.toFixed(3)}`);
   if (from.facing)
     parts.push(`facing ${from.facing.heading_deg}° ${from.facing.compass}${from.facing.toward_fire ? ", toward the nearest fire" : ""}`);
-  if (from.sky?.smoke_call) parts.push(`sky check: smoke ${Math.round(from.sky.smoke * 100)}%`);
+  if (from.sky?.smoke_call) parts.push(`sky check: ${smokeShare(from.sky.smoke)}`);
   return parts.length ? parts.join(" · ") : null;
 }
 
@@ -789,12 +757,13 @@ export function complaintText(
   const rule = smoke ? "wildfire smoke protections required by Title 8 §5141.1" : "heat illness protections required by Title 8 §3395";
   const age = minutesSince(report.created_at);
   const air = [
-    m.us_aqi_pm25 !== undefined ? `forecast PM2.5 AQI ${m.us_aqi_pm25} for that hour (EPA NowCast)` : null,
-    m.temp_f !== undefined ? `${Math.floor(m.temp_f)}°F` : null,
+    forecastAqi(m) !== null ? `forecast PM2.5 AQI ${forecastAqi(m)} for that hour (EPA NowCast)` : "no PM2.5 forecast for that hour",
+    m.temp_f !== undefined ? `${Math.floor(m.temp_f)}°F` : "no temperature forecast for that hour",
     evidence?.fire ? `nearest NASA VIIRS fire detection ${Math.round(evidence.fire.nearest_km)} km ${evidence.fire.direction}` : null,
     evidence?.ground ? `AirNow monitor ${evidence.ground.nearest} (${Math.round(evidence.ground.nearest_km)} km): ${evidence.ground.pm25} µg/m³` : null,
-    from?.sky?.smoke_call ? `photo of the sky checked by a vision model: smoke ${Math.round(from.sky.smoke * 100)}%` : null,
+    from?.sky?.smoke_call ? `photo of the sky checked by a vision model: ${smokeShare(from.sky.smoke)}` : null,
     from?.facing ? `camera facing ${from.facing.heading_deg}° ${from.facing.compass}${from.facing.toward_fire ? ", toward the fire" : ""}` : null,
+    ...uncheckedText(evidence),
   ].filter(Boolean);
   const handled =
     report.status === "open"

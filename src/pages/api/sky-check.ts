@@ -1,7 +1,9 @@
 import type { APIRoute } from "astro";
 import { env } from "cloudflare:workers";
-import { ALL_DAY, crewDate, crewPlan, nowHour } from "../../lib/crew";
+import { ALL_DAY, crewDate, crewPlanAt, geocode, nowHour } from "../../lib/crew";
+import { forecastAqi } from "../../lib/crew-signals";
 import { jsonReply as reply } from "../../lib/http";
+import { looksWorse, skyCall, skyVerdict } from "../../lib/sky";
 
 /**
  * "Check the sky": a photo of the horizon in, what a vision decision model sees out.
@@ -20,8 +22,6 @@ import { jsonReply as reply } from "../../lib/http";
 
 const JEV = "https://api.typesafe.ai/v1/systemone";
 const MAX_BYTES = 2_500_000;
-const SMOKE_YES = 0.6;
-const SMOKE_UNSURE = 0.4;
 const VIS_MIN_CONFIDENCE = 0.7;
 
 // EPA/CDC, "Wildfire Smoke: A Guide for Public Health Officials", visibility index.
@@ -75,7 +75,10 @@ export const POST: APIRoute = async ({ request, url }) => {
   body.append("asset-0", new Blob([await photo.arrayBuffer()], { type: "image/jpeg" }), "asset-0");
 
   // The forecast for this hour is fetched while the vision model looks at the photo, not after it.
-  const planned = place ? crewPlan(place, crewDate(0), ALL_DAY).catch(() => null) : Promise.resolve(null);
+  // Today and this hour are the place's own, not California's.
+  const planned = place
+    ? geocode(place).then((at) => (at ? crewPlanAt(at, crewDate(0, at.tz), ALL_DAY) : null)).catch(() => null)
+    : Promise.resolve(null);
   const t0 = Date.now();
   const res = await fetch(JEV, {
     method: "POST",
@@ -91,10 +94,8 @@ export const POST: APIRoute = async ({ request, url }) => {
   const probs: Record<string, number> = a.visibility?.probabilities ?? {};
   const best = Object.entries(probs).sort((x, y) => y[1] - x[1])[0];
   const vis = best ? VISIBILITY[Number(best[0])] : null;
-  // Low bar on purpose: one clear landscape in the eval scored "no sky"; only indoor shots go near 0.
-  const skyVisible = (a.sky?.noul ?? 0) >= 0.2;
-  const smoke = a.smoke?.noul ?? 0;
-  const smokeCall = smoke >= SMOKE_YES ? "yes" : smoke >= SMOKE_UNSURE ? "unsure" : "no";
+  const sky = skyCall(a);
+  const { visible: skyVisible, call: smokeCall } = sky;
   // A confident "over 10 miles" on a hazy photo happened in the eval: never let visibility say Good
   // when the smoke question says smoke.
   const visTrusted =
@@ -104,31 +105,20 @@ export const POST: APIRoute = async ({ request, url }) => {
   let model: { aqi: number | null; place: string } | null = null;
   const plan = await planned;
   if (plan) {
-    const hour = plan?.plan.hours.find((h) => h.time === nowHour());
-    model = { aqi: hour?.metrics.us_aqi_pm25 ?? null, place: plan.place.name };
+    const hour = plan?.plan.hours.find((h) => h.time === nowHour(plan.place.tz));
+    model = { aqi: hour ? forecastAqi(hour.metrics) : null, place: plan.place.name };
   }
-  const looksAqi = skyVisible && visTrusted ? visTrusted.aqi[0] : skyVisible && smokeCall === "yes" ? 101 : null;
-  // Visible smoke under a forecast below "unhealthy for sensitive groups" is the mismatch a crew lead
-  // should hear about; a trusted visibility reading two categories worse than the model is too.
-  const worse =
-    model?.aqi == null || !skyVisible
-      ? null
-      : (smokeCall === "yes" && model.aqi < 101) || (looksAqi !== null && looksAqi > model.aqi + 50);
+  const worse = looksWorse(sky, visTrusted?.aqi[0] ?? null, model?.aqi ?? null);
 
-  const verdict = !skyVisible
-    ? "No open sky in the photo. Point the camera at the horizon."
-    : smokeCall === "unsure"
-      ? "Not sure. Take another photo with more of the horizon in it."
-      : smokeCall === "yes"
-        ? `${(a.plume?.noul ?? 0) >= 0.5 ? "Smoke plume visible" : "Smoke or haze in the air"}${visTrusted ? `; you can see ${visTrusted.label}, which reads as ${visTrusted.category}` : ""}.`
-        : "No smoke seen in the sky.";
+  const seen = `${(a.plume?.noul ?? 0) >= 0.5 ? "Smoke plume visible" : "Smoke or haze in the air"}${visTrusted ? `; you can see ${visTrusted.label}, which reads as ${visTrusted.category}` : ""}.`;
+  const verdict = skyVerdict(sky, seen);
 
   return reply(
     {
       verdict,
       smoke_call: smokeCall,
       sky_visible: skyVisible,
-      smoke: a.smoke?.noul ?? null,
+      smoke: sky.smoke,
       plume: a.plume?.noul ?? null,
       ash: a.ash?.noul ?? null,
       visibility: vis ? { label: vis.label, category: vis.category, aqi_range: vis.aqi, confidence: a.visibility?.confidence ?? null, trusted: visTrusted !== null } : null,

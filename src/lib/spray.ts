@@ -20,7 +20,7 @@ export function sprayClass(kmh: number): SprayClass {
   return "windy";
 }
 
-/** Runs of consecutive ideal hours, as clock ranges: `[{from: "07:00", to: "10:00"}]` (`to` exclusive). */
+/** Runs of consecutive ideal hours (an hour with no wind forecast ends the run), as clock ranges: `[{from: "07:00", to: "10:00"}]` (`to` exclusive). */
 export function sprayWindows(wind: { time: string; kmh: number }[]): { from: string; to: string }[] {
   const out: { from: string; to: string }[] = [];
   let start: string | null = null;
@@ -28,6 +28,10 @@ export function sprayWindows(wind: { time: string; kmh: number }[]): { from: str
   const hourAfter = (t: string) => `${String(Number(t.slice(11, 13)) + 1).padStart(2, "0")}:00`;
   for (const w of wind) {
     const ok = sprayClass(w.kmh) === "ideal";
+    if (start !== null && prev && w.time.slice(11, 16) !== hourAfter(prev) && w.time !== prev) {
+      out.push({ from: start, to: hourAfter(prev) });
+      start = null;
+    }
     if (ok && start === null) start = w.time.slice(11, 16);
     if (!ok && start !== null) {
       out.push({ from: start, to: hourAfter(prev!) });

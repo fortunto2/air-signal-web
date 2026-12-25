@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import { GeoJSONSource, Map as MlMap, NavigationControl, setWorkerUrl } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
+import { FIRES_INCOMPLETE } from "../lib/crew-signals";
 
 setWorkerUrl(maplibreWorkerUrl);
 
@@ -20,8 +21,14 @@ export interface CrewMapProps {
   lon: number;
   name: string;
   fires: [number, number][];
+  /** Whether every fire list was read: an empty `fires` says "none" only then. */
+  firesChecked: boolean;
+  /** How many detections there are when `fires` holds only the nearest. */
+  firesTotal?: number;
   monitor: { lat: number; lon: number; name: string; pm25: number } | null;
   wind: { time: string; dir_deg: number; kmh: number }[];
+  /** Rows in the plan: one more than the clock says on the night it goes back. */
+  hoursIn: number;
   /** "HH:MM" of the shift's first and last hour, to pick the wind that matters. */
   shift: { start: number; end: number };
   /** More places on the same map (the grid view): a pin each, coloured by their worst hour. */
@@ -148,12 +155,15 @@ export default function CrewMap(p: CrewMapProps) {
     const plumes: GeoJSON.Feature[] = [];
     const hourly: GeoJSON.Feature[] = [];
     let inside: { km: number; dir: string } | null = null;
+    // The mean can point away from a fire that one hour's wind blows straight from.
+    const upwindHours = new Set<string>();
     if (w) {
       const hws = hourWinds(p.wind, p.shift);
       for (const { f, km } of near) {
         const hit = reaches(f, place, w);
         plumes.push({ type: "Feature", geometry: plume(f, w), properties: { hit } });
         if (hit && !inside) inside = { km: Math.round(km * 10) / 10, dir: compass(bearing(place, f)) };
+        for (const hw of hws) if (reaches(f, place, hw)) upwindHours.add(hw.hour);
         // Only fires that matter get the hour-by-hour fan; 150 km × 10 h of cones is a smear.
         if (km <= 100) for (const hw of hws) hourly.push({ type: "Feature", geometry: plume(f, hw), properties: { hour: hw.hour } });
       }
@@ -164,17 +174,31 @@ export default function CrewMap(p: CrewMapProps) {
       properties: { km: Math.round(km) },
     }));
 
-    setNote(
-      !w
-        ? "No wind forecast for these hours, so no plume is drawn."
-        : near.length === 0
-          ? "No satellite fire detections within 150 km in the last 24 h."
-          : w.kmh < CALM_KMH
-            ? `Calm (${Math.round(w.kmh)} km/h): smoke pools near each fire; the nearest is ${Math.round(near[0]!.km)} km ${compass(bearing(place, near[0]!.f))}${inside ? ", and this place is inside its pool" : ""}.`
-            : inside
-              ? `Wind from the ${compass(w.from)} at ${Math.round(w.kmh)} km/h: the fire ${inside.km} km ${inside.dir} is upwind, its plume reaches this place within about ${HOURS} hours. Trust the sky over the forecast.`
-              : `Wind from the ${compass(w.from)} at ${Math.round(w.kmh)} km/h: none of the ${near.length} fires within 150 km is upwind of this place today.`,
-    );
+    const windGap = !w
+      ? "No wind forecast for these hours, so no plume is drawn."
+      : w.hours < p.hoursIn
+        ? `Wind is forecast for ${w.hours} of ${p.hoursIn} hours.`
+        : "";
+    const fireText =
+      near.length > 0
+        ? p.firesChecked ? "" : FIRES_INCOMPLETE
+        : p.firesChecked
+          ? `No satellite fire detections within 150 km of ${p.name} in the last 24 h.`
+          : "No data on fires: the satellite list did not load or does not cover this place.";
+    const cut = p.firesTotal !== undefined && p.firesTotal > p.fires.length ? `the nearest ${near.length} of ${p.firesTotal}` : `the ${near.length}`;
+    const plumeText =
+      !w || near.length === 0
+        ? ""
+        : w.kmh < CALM_KMH && upwindHours.size && !inside
+          ? `The wind turns during these hours (${Math.round(w.kmh)} km/h on average): at ${[...upwindHours].join(", ")} smoke from a fire reaches this place. Trust the sky over the forecast.`
+        : w.kmh < CALM_KMH
+          ? `Calm (${Math.round(w.kmh)} km/h): smoke pools near each fire; the nearest is ${Math.round(near[0]!.km)} km ${compass(bearing(place, near[0]!.f))}${inside ? ", and this place is inside its pool" : ""}.`
+          : inside
+            ? `Wind from the ${compass(w.from)} at ${Math.round(w.kmh)} km/h: the fire ${inside.km} km ${inside.dir} is upwind, its plume reaches this place within about ${HOURS} hours. Trust the sky over the forecast.`
+            : upwindHours.size
+              ? `Wind from the ${compass(w.from)} at ${Math.round(w.kmh)} km/h on average, but at ${[...upwindHours].join(", ")} it blows here from a fire. Trust the sky over the forecast.`
+              : `Wind from the ${compass(w.from)} at ${Math.round(w.kmh)} km/h: none of ${cut} fires within 150 km is upwind of this place in ${windGap ? "those" : "these"} hours.`;
+    setNote([windGap, plumeText, fireText].filter(Boolean).join(" "));
 
     m.on("load", () => {
       m.addSource("hourly", { type: "geojson", data: { type: "FeatureCollection", features: hourly } });

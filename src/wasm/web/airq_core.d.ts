@@ -48,12 +48,16 @@ export function wasm_comfort_score(json: string): string;
 
 /**
  * A crew's shift plan from an hourly forecast: the rulebook's actions at the hour each starts,
- * the clear window for heavy work, and the BMS signal for the same day.
+ * the clear windows for heavy work, the hours the forecast leaves unknown (`no-data`), and the BMS
+ * signal for the same day.
  *
  * Input: `{"hours":[{"time":"2026-10-24T13:00","pm25":80,"temp_c":28}],"date":"2026-10-24",
  * "start":7,"end":17}`, optionally `"rulebook":{...}` or `"jurisdiction":"TR"` (California's is the
  * default), `"lang":"tr"`, `"rh"`/`"pm10"` per hour, and the
  * checks: `"lat","lon","fires":[[lat,lon]],"ground":{time,pm25,stations,nearest,nearest_km}`.
+ * `"held":true` on an hour whose pm25 is a monitor's last reading and not a forecast;
+ * `"skipped":["2026-03-08T02:00"]` for local hours the clock jumped over,
+ * `"repeated":["2026-11-01T01:00"]` for those it went back over (such an hour can warn and is never called clear).
  * Hours should start a day early so the NowCast has its history. Returns `crew::ShiftPlan`.
  */
 export function wasm_crew_plan(json: string): string;
