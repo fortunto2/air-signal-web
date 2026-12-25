@@ -42,13 +42,27 @@ test("a burst of requests waits for one slow load as long as it is alive", async
   assert.deepEqual([new Set(got), loads], [new Set(["v"]), 1]);
 });
 
-test("a load taken for gone that fails late does not replace the good value", async (t) => {
-  const s = new Shared<string | null>();
-  const ttl = (v: string | null) => (v === null ? 1_000 : 60_000);
+test("a load taken for gone that ends late does not replace the value of the one after it", async (t) => {
+  const s = new Shared<string>();
   const timer = t.mock.method(globalThis, "setInterval", () => 0 as never);
-  const slow = s.get("k", () => new Promise((r) => setTimeout(() => r(null), 900)), ttl);
+  const slow = s.get("k", () => new Promise((r) => setTimeout(() => r("partial"), 900)), minute);
   timer.mock.restore();
-  assert.equal(await s.get("k", async () => "good", ttl), "good");
-  assert.equal(await slow, null);
-  assert.equal(await s.get("k", async () => "again", ttl), "good");
+  assert.equal(await s.get("k", async () => "good", minute), "good");
+  assert.equal(await slow, "partial");
+  assert.equal(await s.get("k", async () => "again", minute), "good");
+});
+
+test("a load that is alive and stuck is given up after ten seconds", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  const s = new Shared<string>();
+  void s.get("k", () => new Promise<string>(() => {}), minute);
+  let got = "";
+  void s.get("k", async () => "own", minute).then((v) => (got = v));
+  const pass = async (ms: number) => {
+    for (let i = 0; i < ms; i += 20) { t.mock.timers.tick(20); await new Promise((r) => setImmediate(r)); }
+  };
+  await pass(9_000);
+  assert.equal(got, "");
+  await pass(1_200);
+  assert.equal(got, "own");
 });

@@ -13,11 +13,13 @@ const LOOK_MS = 20;
 const MARK_MS = 100;
 /** No mark for this long: the loading request has ended or was cut off. */
 const GONE_MS = 500;
+/** A load this old is stuck, alive or not: upstream fetches give up after 8 s, a store may not. */
+const STUCK_MS = 10_000;
 
 export class Shared<T> {
   #kept = new Map<string, { until: number; value: T }>();
   /** Loads under way, and when each was last seen alive. */
-  #loading = new Map<string, { marked: number }>();
+  #loading = new Map<string, { started: number; marked: number }>();
   /** `max`: values kept; the oldest leaves first. */
   constructor(private max = Infinity) {}
 
@@ -36,20 +38,20 @@ export class Shared<T> {
 
   #busy(key: string) {
     const load = this.#loading.get(key);
-    return load !== undefined && Date.now() - load.marked < GONE_MS;
+    return load !== undefined && Date.now() - load.marked < GONE_MS && Date.now() - load.started < STUCK_MS;
   }
 
   async #load(key: string, load: () => Promise<T>, ttl: (value: T) => number): Promise<T> {
-    const me = { marked: Date.now() };
+    for (const k of this.#loading.keys()) if (!this.#busy(k)) this.#loading.delete(k);
+    const me = { started: Date.now(), marked: Date.now() };
     this.#loading.set(key, me);
     const marks = setInterval(() => void (me.marked = Date.now()), MARK_MS);
     try {
       const value = await load();
-      const until = Date.now() + ttl(value);
-      // A slower load that failed does not push out a good value that arrived meanwhile.
-      if (until >= (this.#valid(key)?.until ?? 0)) {
+      // A load that was given up on does not push out the value of the one that took its place.
+      if (this.#loading.get(key) === me || !this.#valid(key)) {
         this.#kept.delete(key);
-        this.#kept.set(key, { until, value });
+        this.#kept.set(key, { until: Date.now() + ttl(value), value });
         while (this.#kept.size > this.max) this.#kept.delete(this.#kept.keys().next().value!);
       }
       return value;
