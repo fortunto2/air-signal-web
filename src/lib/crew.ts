@@ -213,9 +213,9 @@ async function nwsAlerts(lat: number, lon: number, country: string | null): Prom
 /**
  * Every upstream read: cached by the Cloudflare edge for `ttl` seconds and per isolate too. A failure is
  * remembered for a minute so a missing newest file is not refetched per request; the number kept is
- * capped, since AirNow URLs change every hour.
+ * capped, since AirNow URLs change every hour, but above the 19 the 13-city grid reads at once.
  */
-const upstream = new Shared<unknown>(16);
+const upstream = new Shared<unknown>(32);
 /** Why the last fetch of a URL failed, so an error names the status instead of just "unavailable". */
 const failures = new Map<string, string>();
 

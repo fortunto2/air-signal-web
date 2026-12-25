@@ -7,8 +7,8 @@
  * `429 Daily API request limit exceeded` for the whole day: the quota was gone before our first
  * call. Caching our own calls cannot buy back someone else's, so the layers are:
  *
- * 1. **The isolate**: the answer for five seconds, keyed by URL, and the download itself inside one
- *    request (src/lib/shared.ts says why no further).
+ * 1. **The isolate**: the answer for five seconds, keyed by URL. Requests arriving together make one
+ *    download (src/lib/shared.ts).
  * 2. **The colo's Cache API**, keyed by the URL plus the UTC hour: the forecast for a grid cell is
  *    fetched at most once an hour per colo, whatever the traffic.
  * 3. **KV, the last good answer, 48 h**: when Open-Meteo refuses (429, 5xx, timeout) the plan is
