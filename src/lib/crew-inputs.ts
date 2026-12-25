@@ -177,6 +177,7 @@ export function engineHours(
 
 export interface Monitor {
   name: string;
+  /** NaN: the row came without coordinates, so the monitor may stand anywhere. */
   lat: number;
   lon: number;
   /** Null: the monitor is listed, its value has not arrived. */
@@ -200,10 +201,10 @@ export function parseAirNow(text: string): Monitor[] {
     const p = fields(row.trim());
     const lat = number(p[la]);
     const lon = number(p[lo]);
-    if (p[measured] !== "1" || lat === null || lon === null) continue;
+    if (p[measured] !== "1") continue;
     const v = number(p[pm]);
     const [mm, dd, yyyy] = (p[date] ?? "").split("/");
-    out.push({ name: p[name] ?? "", lat, lon, pm25: v !== null && v >= 0 ? v : null, utc: `${yyyy}-${mm}-${dd}T${p[time]}:00Z` });
+    out.push({ name: p[name] ?? "", lat: lat ?? NaN, lon: lon ?? NaN, pm25: v !== null && v >= 0 ? v : null, utc: `${yyyy}-${mm}-${dd}T${p[time]}:00Z` });
   }
   return out;
 }

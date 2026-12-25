@@ -82,6 +82,8 @@ test("a monitor without a value is listed as silent, and an error page is not an
   const got = parseAirNow([head, row("9.5"), row(""), row("-999"), row("3", "0")].join("\n"));
   assert.deepEqual(got.map((m) => m.pm25), [9.5, null, null]);
   assert.equal(got[0]!.utc, "2026-10-25T06:00:00Z");
+  // A monitor with no coordinates may stand next door: it is kept, so "none nearby" is not claimed.
+  assert.ok(Number.isNaN(parseAirNow([head, row("9.5").replace("36.78", "")].join("\n"))[0]!.lat));
   assert.throws(() => parseAirNow("<html>Service unavailable</html>"), /not an AirNow file/);
 });
 

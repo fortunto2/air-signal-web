@@ -287,7 +287,7 @@ async function fetchGround(lat: number, lon: number, tz: string, maxKm = 25, cou
       .filter((m) => Math.abs(m.lat - lat) < maxKm / 60 && Math.abs(m.lon - lon) < maxKm / 50)
       .map((m) => ({ ...m, km: km(lat, lon, m.lat, m.lon) }))
       .filter((m) => m.km <= maxKm);
-    silent ||= around.length > 0;
+    silent ||= around.length > 0 || monitors.some((m) => Number.isNaN(m.lat + m.lon));
     const near = around
       .flatMap((m) => (m.pm25 === null ? [] : [{ ...m, pm25: m.pm25 }]))
       .sort((a, b) => a.km - b.km)
