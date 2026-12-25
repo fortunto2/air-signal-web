@@ -148,7 +148,8 @@ export function openapiSpec() {
             "`plan.hours` is the NowCast AQI and temperature by hour; `plan.actions` the hour each rule starts; " +
             "`plan.bms` when a building closes outside air; `home` the pre-cool hours before the 16–21 E-TOU-C peak " +
             "and the smoke hour for windows; `alerts` active NWS alerts; `wind` by hour; `fires_near` VIIRS " +
-            "detections within 150 km; `dispatch.reading_advised` whether a worksite reading is advised, with the bearing and distance to the nearest fire within 50 km " +
+            "detections within 150 km, `fires_checked` false when that list is missing or does not cover the place; `home.heat_known` and " +
+            "`home.smoke_known` false when a null there means no data; `dispatch.reading_advised` whether a worksite reading is advised, with the bearing and distance to the nearest fire within 50 km " +
             "(`dispatch.sensor` launch | standby is the same fact in the first clients' words, deprecated); " +
             "`grid_co2` (California only) the CAISO grid's typical carbon intensity by hour, `g_per_kwh` keyed \"00\"–\"23\", the median of the " +
             "last 7 days (`days`, `basis`), a pattern rather than a forecast, `null` elsewhere. " +

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { backupHours, backupSizing } from "../src/lib/battery";
 
-const home = { peak_price: { start: 16, end: 21, tariff: "PG&E E-TOU-C" }, precool: null, close_windows_at: null, open_windows_at: null, reason: "" };
+const home = { peak_price: { start: 16, end: 21, tariff: "PG&E E-TOU-C" }, precool: null, close_windows_at: null, open_windows_at: null, heat_known: true, smoke_known: true, reason: "" };
 
 test("the peak price window sizes the default: 5 h", () => {
   const { hours, basis } = backupHours(home, []);

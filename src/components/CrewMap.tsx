@@ -25,7 +25,7 @@ export interface CrewMapProps {
   /** "HH:MM" of the shift's first and last hour, to pick the wind that matters. */
   shift: { start: number; end: number };
   /** More places on the same map (the grid view): a pin each, coloured by their worst hour. */
-  others?: { lat: number; lon: number; name: string; band: "good" | "fair" | "bad" }[];
+  others?: { lat: number; lon: number; name: string; band: "good" | "fair" | "bad" | "quiet" }[];
   /** Map height in CSS pixels; the page's own default otherwise. */
   height?: number;
   /** Fires within this many km of the place take part in the initial framing (100 by default). */
@@ -219,6 +219,7 @@ export default function CrewMap(p: CrewMapProps) {
           "circle-color": [
             "match", ["get", "kind"],
             "place", "#3D74C4", "monitor", "#2E9E5B", "good", "#5A9E4B", "fair", "#E0A020", "bad", "#D7263D",
+            "quiet", getComputedStyle(document.documentElement).getPropertyValue("--ink-3").trim(),
             "#3D74C4",
           ],
           "circle-stroke-color": "#fff",

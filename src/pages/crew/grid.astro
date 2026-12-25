@@ -9,6 +9,7 @@ import Bar from "../../components/Bar.astro";
 import CrewMap from "../../components/CrewMap.tsx";
 import { SITE, abs, paths } from "../../lib/site";
 import { crewDefaultDate, crewPlanAt, parseShift, type CrewAnswer, type CrewPlace, CREW_TZ } from "../../lib/crew";
+import { aqiStep, heatStep, peakBand, peakText, pinBand, shiftAirKnown, shiftHeatKnown } from "../../lib/crew-signals";
 import power from "../../data/svce-power.json";
 
 const CITIES: CrewPlace[] = [
@@ -37,11 +38,6 @@ type Row = { city: CrewPlace; a: CrewAnswer | null };
 const rows: Row[] = CITIES.map((city, i) => ({ city, a: answers[i] ?? null }));
 const ok = rows.filter((r): r is Row & { a: CrewAnswer } => r.a !== null);
 
-const band = (a: CrewAnswer): "good" | "fair" | "bad" => {
-  const aqi = a.plan.peak_aqi ?? 0;
-  const f = a.plan.peak_temp_f ?? 0;
-  return aqi >= 151 || f >= 95 ? "bad" : aqi >= 101 || f >= 80 ? "fair" : "good";
-};
 const clock = (t: string | null) => (t ? t.slice(11, 16) : "–");
 const meanWind = (a: CrewAnswer) => {
   if (!a.wind.length) return null;
@@ -72,6 +68,14 @@ const n = {
   fallback: ok.filter((r) => r.a.fallback).length,
   fires: fires.length,
 };
+// A count of zero is good news only when every city was read; the rest are named beside it.
+const gaps = {
+  hot: ok.filter((r) => !r.a.home?.heat_known).length,
+  smoke: ok.filter((r) => !r.a.home?.smoke_known).length,
+  fires: ok.filter((r) => !r.a.fires_checked).length,
+};
+const countBand = (count: number, gap: number, over: "fair" | "bad") => (count ? over : gap || !n.cities ? "quiet" : "good");
+const noData = (gap: number) => (gap ? ` · ${gap} no data` : "");
 const plants = (power as { kind: string; name: string; source: string; mw: string; lat: number; lon: number }[]).filter((p) => p.kind === "plant");
 const subs = (power as { kind: string }[]).filter((p) => p.kind === "substation").length;
 const solar = plants.filter((p) => p.source === "solar").length;
@@ -100,9 +104,9 @@ const description =
 
       <div class="grid-stats">
         <div><b class="num">{n.cities}</b><span>cities planned</span></div>
-        <div><b class={`num fg-${n.hot ? "fair" : "good"}`}>{n.hot}</b><span>reach 80 °F: pre-cool 13–16</span></div>
-        <div><b class={`num fg-${n.smoke ? "bad" : "good"}`}>{n.smoke}</b><span>get a smoke hour today</span></div>
-        <div><b class={`num fg-${n.fire50 ? "bad" : "good"}`}>{n.fire50}</b><span>have a satellite fire within 50 km</span></div>
+        <div><b class={`num fg-${countBand(n.hot, gaps.hot, "fair")}`}>{n.hot}</b><span>reach 80 °F: pre-cool 13–16{noData(gaps.hot)}</span></div>
+        <div><b class={`num fg-${countBand(n.smoke, gaps.smoke, "bad")}`}>{n.smoke}</b><span>get a smoke hour today{noData(gaps.smoke)}</span></div>
+        <div><b class={`num fg-${countBand(n.fire50, gaps.fires, "bad")}`}>{n.fire50}</b><span>have a satellite fire within 50 km{noData(gaps.fires)}</span></div>
         <div><b class="num">{n.fires}</b><span>VIIRS detections within 150 km, 24 h</span></div>
         <div><b class="num">{alertsAll.length}</b><span>{alertsAll.length ? `NWS: ${alertsAll.join(", ")}` : "NWS alerts active"}</span></div>
       </div>
@@ -121,13 +125,13 @@ const description =
             shift={anchor.a.shift}
             height={520}
             fitKm={35}
-            others={ok.slice(1).map((r) => ({ lat: r.a.place.lat, lon: r.a.place.lon, name: r.a.place.name, band: band(r.a) }))}
+            others={ok.slice(1).map((r) => ({ lat: r.a.place.lat, lon: r.a.place.lon, name: r.a.place.name, band: pinBand(r.a.plan) }))}
           />
           <p class="crew-legend">
             A satellite sees heat, not smoke: refinery flares, landfills and industrial parks in the Bay Area show up as VIIRS detections most days, which is why every city here can have a “fire” within 50 km on a clear day. The detection is a reason to take a reading, not proof of smoke; the worksite reading and the sky check exist for that.
           </p>
           <p class="crew-legend">
-            Pins: cities, coloured by their worst hour (green under the rules, amber at 80 °F or AQI 101, red at 95 °F or AQI 151). Red dots: NASA VIIRS fire detections, 24 h. Orange: downwind cones from each fire, one per hour of the day from that hour’s wind, and the day’s mean darker.
+            Pins: cities, coloured by their worst hour (green under the rules, amber at 80 °F or AQI 101, red at 95 °F or AQI 151, grey where data is missing). Red dots: NASA VIIRS fire detections, 24 h. Orange: downwind cones from each fire, one per hour of the day from that hour’s wind, and the day’s mean darker.
           </p>
         </div>
       )}
@@ -143,15 +147,15 @@ const description =
               a ? (
                 <tr>
                   <td>{city.name}</td>
-                  <td class={`num fg-${(a.plan.peak_aqi ?? 0) >= 151 ? "bad" : (a.plan.peak_aqi ?? 0) >= 101 ? "fair" : "good"}`}>{a.plan.peak_aqi ?? "–"}</td>
-                  <td class={`num fg-${(a.plan.peak_temp_f ?? 0) >= 95 ? "bad" : (a.plan.peak_temp_f ?? 0) >= 80 ? "fair" : "good"}`}>{a.plan.peak_temp_f === null ? "–" : Math.floor(a.plan.peak_temp_f)}</td>
-                  <td class={a.plan.confidence.fire && a.plan.confidence.fire.nearest_km <= 50 ? "fg-bad" : ""}>
-                    {a.plan.confidence.fire ? `${Math.round(a.plan.confidence.fire.nearest_km)} km ${a.plan.confidence.fire.direction}` : "none in 200 km"}
+                  <td class={`num fg-${peakBand(a.plan.peak_aqi, shiftAirKnown(a.plan), aqiStep)}`}>{peakText(a.plan.peak_aqi, shiftAirKnown(a.plan))}</td>
+                  <td class={`num fg-${peakBand(a.plan.peak_temp_f, shiftHeatKnown(a.plan), heatStep)}`}>{peakText(a.plan.peak_temp_f, shiftHeatKnown(a.plan))}</td>
+                  <td class={a.dispatch.reading_advised ? "fg-bad" : a.fires_checked ? "" : "fg-quiet"}>
+                    {a.plan.confidence.fire ? `${Math.round(a.plan.confidence.fire.nearest_km)} km ${a.plan.confidence.fire.direction}` : a.fires_checked ? "none in 200 km" : "no data"}
                   </td>
                   <td>{(() => { const w = meanWind(a); return w ? `${w.from} ${w.kmh} km/h` : "–"; })()}</td>
-                  <td>{a.home?.precool ? `${a.home.precool.start}:00–${a.home.precool.end}:00` : "not needed"}</td>
-                  <td class={a.home?.close_windows_at ? "fg-bad" : ""}>{a.home?.close_windows_at ? `from ${clock(a.home.close_windows_at)}` : "open"}</td>
-                  <td class={a.dispatch.reading_advised ? "fg-bad" : ""}>{a.dispatch.reading_advised ? `advised, fire at ${a.dispatch.bearing_deg}°` : "not needed"}</td>
+                  <td class={a.home?.heat_known ? "" : "fg-quiet"}>{a.home?.precool ? `${a.home.precool.start}:00–${a.home.precool.end}:00` : a.home?.heat_known ? "not needed" : "no data"}</td>
+                  <td class={a.home?.close_windows_at ? "fg-bad" : a.home?.smoke_known ? "" : "fg-quiet"}>{a.home?.close_windows_at ? `from ${clock(a.home.close_windows_at)}` : a.home?.smoke_known ? "open" : "no data"}</td>
+                  <td class={a.dispatch.reading_advised ? "fg-bad" : a.fires_checked ? "" : "fg-quiet"}>{a.dispatch.reading_advised ? `advised, fire at ${a.dispatch.bearing_deg}°` : a.fires_checked ? "not needed" : "no data"}</td>
                   <td><a href={paths.crewPlan(`${city.lat},${city.lon}`, undefined, "07-17")}>open</a></td>
                 </tr>
               ) : (

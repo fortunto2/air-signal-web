@@ -24,10 +24,11 @@ function answer(): CrewAnswer {
       bms: { threshold_aqi: 151, recirculate_at: "2026-10-25T11:00", resume_at: null, peak_aqi: 160, reason: "" },
     },
     alerts: [],
-    home: { peak_price: { start: 16, end: 21, tariff: "PG&E E-TOU-C" }, precool: { start: 13, end: 16 }, close_windows_at: "2026-10-25T11:00", open_windows_at: null, reason: "" },
+    home: { peak_price: { start: 16, end: 21, tariff: "PG&E E-TOU-C" }, precool: { start: 13, end: 16 }, close_windows_at: "2026-10-25T11:00", open_windows_at: null, heat_known: true, smoke_known: true, reason: "" },
     dispatch: { sensor: "standby", reading_advised: false, bearing_deg: null, distance_km: null, detections_50km: 0, reason: "" },
     wind: [],
     fires_near: [],
+    fires_checked: true,
     grid_co2: null,
   };
 }
@@ -82,4 +83,12 @@ test("another zone: Berlin's 07:00 is 06:00Z on 25 Oct 2026", () => {
   a.home = null;
   a.plan.actions = [{ time: "2026-10-25T07:00", rule: "heat-shade", cite: "", text: "x" }];
   assert.match(planIcs(a, "u"), /DTSTART:20261025T060000Z/);
+});
+
+test("hours without data are their own event, never a heavy work window", () => {
+  const a = answer();
+  a.plan.actions = [{ time: "2026-10-25T10:00", rule: "no-data", cite: "", text: "Forecast incomplete 10:00–12:00: unknown, not clear. Measure on site before heavy work." }];
+  const ev = planEvents(a).find((e) => e.start === 10)!;
+  assert.deepEqual([ev.summary, ev.end], ["No data 10–13: measure before heavy work", 13]);
+  assert.ok(planEvents(a).every((e) => !e.summary.startsWith("Heavy work")));
 });

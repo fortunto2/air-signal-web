@@ -5,6 +5,7 @@
  * The rule texts themselves come from the rulebook (airq-core `rulebooks/tr.json`), in Turkish.
  */
 import type { CrewAnswer } from "../lib/crew";
+import { peakBand } from "../lib/crew-signals";
 import { trIndex, TR_BANDS } from "../lib/tr-index";
 import { sprayClass, sprayWindows } from "../lib/spray";
 
@@ -28,6 +29,11 @@ const worst = plan.hours.reduce<ReturnType<typeof trIndex>>((w, h) => {
 const heatBand = (c: number | undefined) =>
   // The rulebook's three heat steps (NWS categories): 26.7, 32.2, 39.4 °C.
   c === undefined ? "quiet" : c >= 39.4 ? "bad" : c >= 32.2 ? "poor" : c >= 26.7 ? "fair" : "good";
+// A peak over some of the hours is good news about those hours only.
+const heatRead = plan.hours.length > 0 && plan.hours.every((h) => h.metrics.heat_index_c !== undefined);
+const dustRead = plan.hours.length > 0 && plan.hours.every((h) => h.metrics.pm10_24h_ugm3 !== undefined);
+const airRead = plan.hours.length > 0 && plan.hours.every((h) => h.metrics.pm25_ugm3 !== undefined);
+const partial = (all: boolean) => (all ? "" : ", bazı saatlerde veri yok");
 const windows = sprayWindows(answer.wind);
 const windAt = new Map(answer.wind.map((w) => [w.time, w.kmh]));
 const SPRAY_TR = { calm: "durgun", ideal: "uygun", "no-herbicide": "herbisit yok", windy: "rüzgârlı" } as const;
@@ -45,11 +51,11 @@ const LEVEL = {
   <div class="trp-peaks">
     <span>
       <span class="eyebrow">En yüksek hissedilen</span>
-      <b class={`num fg-${heatBand(peakHeat)}`}>{peakHeat === undefined ? "–" : `${Math.round(peakHeat)}°C`}</b>
+      <b class={`num fg-${peakBand(peakHeat ?? null, heatRead, heatBand)}`}>{peakHeat === undefined ? "veri yok" : `${Math.round(peakHeat)}°C${partial(heatRead)}`}</b>
     </span>
     <span>
       <span class="eyebrow">PM10 indeksi, en kötü saat</span>
-      <b class={`num fg-${worst?.band ?? "quiet"}`}>{worst ? `${worst.index} · ${worst.label}` : "–"}</b>
+      <b class={`num fg-${worst ? peakBand(worst.index, dustRead, () => worst.band) : "quiet"}`}>{worst ? `${worst.index} · ${worst.label}${partial(dustRead)}` : "veri yok"}</b>
     </span>
   </div>
 
@@ -71,7 +77,7 @@ const LEVEL = {
     {plan.actions.length === 0 && (
       <li>
         <span class="num">gün boyu</span>
-        <span>Vardiyada hiçbir eşik aşılmıyor. Normal çalışma.</span>
+        <span>{heatRead && dustRead && airRead ? "Vardiyada hiçbir eşik aşılmıyor. Normal çalışma." : "Vardiyanın bazı saatleri için veri yok: bilinmiyor, temiz sayılmaz. Sahada ölçün."}</span>
         <span />
       </li>
     )}
@@ -154,7 +160,9 @@ const LEVEL = {
         ? fireNear
           ? `NASA uyduları son 24 saatte ${Math.round(fire.nearest_km)} km uzakta yangın gördü (50 km içinde ${fire.within_50km} tespit). Yangına bu kadar yakın yerde duman modeli olduğundan düşük gösterir: gökyüzüne bakın, duman görülüyorsa yukarıdaki PM2.5 kurallarını şimdiden uygulayın.`
           : `En yakın uydu yangın tespiti ${Math.round(fire.nearest_km)} km uzakta (son 24 saat).`
-        : "Son 24 saatte yaklaşık 200 km içinde uydu yangın tespiti yok (NASA FIRMS)."}
+        : answer.fires_checked
+          ? "Son 24 saatte yaklaşık 200 km içinde uydu yangın tespiti yok (NASA FIRMS)."
+          : "Yangın verisi yok: uydu listesi alınamadı ya da burayı kapsamıyor. Gökyüzüne bakın."}
     </p>
   </div>
 </div>

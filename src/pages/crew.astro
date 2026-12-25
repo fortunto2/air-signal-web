@@ -7,6 +7,7 @@
  * JavaScript and for a crawler alike. The maths is `airq-core` (`crew.rs`) through `lib/crew.ts`;
  * this file only lays it out. With no `place` the page plans Antalya, so it is never empty.
  */
+import { peakBand, peakText, precoolText, quietShift, shiftAirKnown, shiftHeatKnown, ventilationText, windowsText } from "../lib/crew-signals";
 import Layout from "../layouts/Layout.astro";
 import Bar from "../components/Bar.astro";
 import CrewMap from "../components/CrewMap.tsx";
@@ -117,7 +118,7 @@ const madeAt = ptTime(new Date().toISOString());
 const determination = (() => {
   if (!answer || !plan) return "";
   const g = plan.confidence.ground;
-  const fire = plan.confidence.fire && plan.confidence.fire.nearest_km <= 50 ? ` VIIRS fire ${Math.round(plan.confidence.fire.nearest_km)} km ${plan.confidence.fire.direction}: a worksite reading is advised.` : "";
+  const fire = plan.confidence.fire && plan.confidence.fire.nearest_km <= 50 ? ` VIIRS fire ${Math.round(plan.confidence.fire.nearest_km)} km ${plan.confidence.fire.direction}: a worksite reading is advised.` : answer.fires_checked ? "" : " The satellite fire list was not available for this place.";
   if (answer.fallback?.air === "monitor") return `Held at the ground monitor ${answer.fallback.monitor} (latest reading); forecast service unavailable.${fire}`;
   if (answer.fallback?.air === "none") return `No air forecast and no ground monitor within 100 km: the smoke rules could not be checked.${fire}`;
   const check = g ? `, checked against AirNow monitor ${g.nearest}, ${g.nearest_km} km (${g.pm25} µg/m³ at ${g.time.slice(11, 16)})` : ", no AirNow monitor within 25 km";
@@ -204,13 +205,11 @@ const schema = [
                 <button class="crew-print no-print" type="button" onclick="window.print()">Print / Save PDF</button>
                 <span>
                   <span class="eyebrow">Peak AQI</span>
-                  <b class={`num fg-${aqiBand(plan.peak_aqi)}`}>{plan.peak_aqi ?? "–"}</b>
+                  <b class={`num fg-${peakBand(plan.peak_aqi, shiftAirKnown(plan), aqiBand)}`}>{peakText(plan.peak_aqi, shiftAirKnown(plan))}</b>
                 </span>
                 <span>
                   <span class="eyebrow">Peak</span>
-                  <b class={`num fg-${heatBand(plan.peak_temp_f ?? undefined)}`}>
-                    {plan.peak_temp_f === null ? "–" : `${Math.floor(plan.peak_temp_f)}°F`}
-                  </b>
+                  <b class={`num fg-${peakBand(plan.peak_temp_f, shiftHeatKnown(plan), heatBand)}`}>{peakText(plan.peak_temp_f, shiftHeatKnown(plan), "°F")}</b>
                 </span>
               </div>
             </div>
@@ -247,7 +246,9 @@ const schema = [
                 <p>
                   {plan.confidence.fire
                     ? `Nearest VIIRS fire detection is ${Math.round(plan.confidence.fire.nearest_km)} km ${plan.confidence.fire.direction} (last 24 h).`
-                    : "No VIIRS fire detections within about 200 km in the last 24 h."}
+                    : answer.fires_checked
+                      ? "No VIIRS fire detections within about 200 km in the last 24 h."
+                      : "No data on fires: the satellite list did not load or does not cover this place. Check the sky."}
                 </p>
               ) : null}
               <p class={answer.alerts.some((a) => /Red Flag|Heat|Air Quality|Smoke/i.test(a.event)) ? "crew-fire" : ""}>
@@ -261,7 +262,7 @@ const schema = [
               {plan.actions.length === 0 && (
                 <li>
                   <span class="num">all day</span>
-                  <span>No smoke or heat thresholds crossed. Normal shift.</span>
+                  <span>{quietShift(plan)}</span>
                   <span />
                 </li>
               )}
@@ -345,7 +346,9 @@ const schema = [
                     <path d="M12 11 V22" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
                   </svg>
                   <span>
-                    No worksite reading needed{answer.dispatch.distance_km !== null ? <>: nearest fire <span class="num">{answer.dispatch.distance_km}</span> km</> : ": no fire within about 200 km"}
+                    {answer.fires_checked
+                      ? <>No worksite reading needed{answer.dispatch.distance_km !== null ? <>: nearest fire <span class="num">{answer.dispatch.distance_km}</span> km</> : ": no fire within about 200 km"}</>
+                      : "No data on nearby fires: the satellite list did not load or does not cover this place. If you see or smell smoke, take a reading."}
                   </span>
                 </div>
               )}
@@ -359,9 +362,7 @@ const schema = [
             <div class="crew-block">
               <div class="eyebrow">Building ventilation</div>
               <p>
-                {plan.bms.recirculate_at
-                  ? `Close outside-air dampers at ${clock(plan.bms.recirculate_at)} and recirculate through MERV 13 or better${plan.bms.resume_at ? `; open them again at ${clock(plan.bms.resume_at)}` : " for the rest of the day"}. Outdoor AQI peaks at ${plan.bms.peak_aqi}.`
-                  : `Outdoor AQI stays under ${plan.bms.threshold_aqi} (peak ${plan.bms.peak_aqi ?? "–"}). Normal ventilation.`}
+                {ventilationText(plan)}
               </p>
             </div>
             <div class="crew-block">
@@ -369,12 +370,7 @@ const schema = [
               {home ? (
                 <>
                   <p>
-                    {home.precool
-                      ? `Cool the house ${home.precool.start}:00–${home.precool.end}:00, before the ${home.peak_price.start}:00–${home.peak_price.end}:00 peak price, then hold. `
-                      : `Under 80 °F: no pre-cooling needed; the peak price runs ${home.peak_price.start}:00–${home.peak_price.end}:00. `}
-                    {home.close_windows_at
-                      ? `Smoke: windows shut and HVAC on recirculate from ${clock(home.close_windows_at)}${home.open_windows_at ? ` to ${clock(home.open_windows_at)}` : " for the rest of the day"}; a closed house runs the air conditioner longer, so the pre-cooling matters more.`
-                      : "No smoke hour: windows can stay open overnight."}
+                    {precoolText(home)} {windowsText(plan, "; a closed house runs the air conditioner longer, so the pre-cooling matters more")}
                   </p>
                   <div class="eyebrow" style="margin-top:14px">Backup battery · {backup?.hours} h</div>
                   <table class="crew-battery">
@@ -391,9 +387,7 @@ const schema = [
                 </>
               ) : (
                 <p>
-                  {plan.bms.recirculate_at
-                    ? `Smoke: windows shut and HVAC on recirculate from ${clock(plan.bms.recirculate_at)}${plan.bms.resume_at ? ` to ${clock(plan.bms.resume_at)}` : " for the rest of the day"}.`
-                    : "No smoke hour: windows can stay open overnight."}{" "}
+                  {windowsText(plan)}{" "}
                   No electricity tariff is modelled outside the United States.
                 </p>
               )}

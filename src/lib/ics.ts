@@ -31,8 +31,8 @@ const SUMMARY: Record<string, (at: string) => string> = {
   "heat-high": (at) => `High-heat procedures from ${at}`,
 };
 
-/** The engine writes "Heavy work in clear hours: 07:00–13:00": the first and last clear hour. */
-function clearWindow(a: CrewAction): [number, number] | null {
+/** The engine writes "Heavy work in clear hours: 07:00–13:00": the first and last hour of the run, for a gap as well. */
+function hoursNamed(a: CrewAction): [number, number] | null {
   const m = /(\d{2}):\d{2}\s*[–-]\s*(\d{2}):\d{2}/.exec(a.text);
   return m ? [Number(m[1]), Number(m[2]) + 1] : null;
 }
@@ -43,8 +43,13 @@ export function planEvents(answer: CrewAnswer): IcsEvent[] {
   const out: IcsEvent[] = [];
   for (const a of plan.actions) {
     if (a.rule === "plan") {
-      const w = clearWindow(a);
+      const w = hoursNamed(a);
       if (w) out.push({ summary: `Heavy work window ${hh(w[0])}–${hh(w[1])}`, description: a.text, start: w[0], end: w[1] });
+      continue;
+    }
+    if (a.rule === "no-data") {
+      const w = hoursNamed(a);
+      if (w) out.push({ summary: `No data ${hh(w[0])}–${hh(w[1])}: measure before heavy work`, description: a.text, start: w[0], end: w[1] });
       continue;
     }
     const start = hourOf(a.time);

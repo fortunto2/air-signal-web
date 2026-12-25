@@ -22,6 +22,7 @@ function answer(): CrewAnswer {
     dispatch: { sensor: "launch", reading_advised: true, bearing_deg: 333, distance_km: 9.4, detections_50km: 4, reason: "" },
     wind: hours.map((h, i) => ({ time: h.time, dir_deg: 100 + i, kmh: 5 })),
     fires_near: [],
+    fires_checked: true,
     grid_co2: null,
   };
 }

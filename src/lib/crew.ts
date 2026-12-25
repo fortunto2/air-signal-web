@@ -17,6 +17,7 @@ import { getNearbyCities, type ReportKind } from "./db";
 import { typicalGridCo2, type GridCo2 } from "./grid-co2";
 import { median } from "./stats";
 import { evidenceAt } from "./evidence";
+import { dispatchFor, firmsFiles, homeSignal, parseFirms } from "./crew-signals";
 import { jurisdictionFor, JURISDICTION_LANG } from "./jurisdiction";
 import { cachedJson, cell, upstreamFailures } from "./upstream-cache";
 import { forecastUrls } from "./forecast-urls";
@@ -73,6 +74,8 @@ export interface CrewPlan {
     recirculate_at: string | null;
     resume_at: string | null;
     peak_aqi: number | null;
+    /** Hours of the day with no PM2.5 forecast; absent from an engine built before it counted them. */
+    unknown_hours?: number;
     reason: string;
   };
 }
@@ -115,6 +118,8 @@ export interface CrewAnswer {
   wind: { time: string; dir_deg: number; kmh: number }[];
   /** VIIRS detections within about 150 km, [lat, lon], for the map; the engine sees the same list. */
   fires_near: [number, number][];
+  /** False when a satellite's list did not load or does not cover the place: then no fire above means unknown, not none. */
+  fires_checked: boolean;
   /**
    * The CAISO grid's typical carbon intensity by hour, g CO2/kWh: the median of the last seven days,
    * not a forecast. California places only; `null` elsewhere or before the cron has stored a day.
@@ -139,26 +144,6 @@ export interface Dispatch {
   reason: string;
 }
 
-// The engine's own warning radius: one threshold on the page, in the JSON and in the task.
-const DISPATCH_KM = 50;
-
-function dispatchFor(plan: CrewPlan): Dispatch {
-  const f = plan.confidence.fire;
-  const go = !!f && f.nearest_km <= DISPATCH_KM;
-  return {
-    reading_advised: go,
-    sensor: go ? "launch" : "standby",
-    bearing_deg: f ? (f.bearing_deg ?? null) : null,
-    distance_km: f ? Math.round(f.nearest_km * 10) / 10 : null,
-    detections_50km: f?.within_50km ?? 0,
-    reason: go
-      ? `VIIRS fire ${f!.nearest_km.toFixed(1)} km ${f!.direction}: the smoke model reads lowest this close to a fire, so take a PM2.5 reading at the worksite and report it`
-      : f
-        ? `nearest VIIRS fire ${f.nearest_km.toFixed(1)} km ${f.direction}, beyond ${DISPATCH_KM} km`
-        : "no VIIRS fire within about 200 km in the last 24 h",
-  };
-}
-
 /**
  * What a home energy agent needs from this forecast. PG&E's E-TOU-C peak is 16:00–21:00 every day
  * (SVCE and the other CCAs bill generation on the same schedule), so the cheap hours to cool a house
@@ -169,27 +154,14 @@ export interface HomeSignal {
   peak_price: { start: number; end: number; tariff: string };
   /** Pre-cool when the day reaches the heat rule's 80 °F; the window ends when the peak price starts. */
   precool: { start: number; end: number } | null;
+  /** False when hours of the shift have no temperature forecast and none of the others is hot: `precool` null is then unknown, not "no need". */
+  heat_known: boolean;
   /** The smoke hour from the building signal: windows shut, HVAC on recirculate. */
   close_windows_at: string | null;
   open_windows_at: string | null;
+  /** False when hours of the day have no air forecast and none of the others is smoky: `close_windows_at` null is then unknown. */
+  smoke_known: boolean;
   reason: string;
-}
-
-const TOU_PEAK = { start: 16, end: 21, tariff: "PG&E E-TOU-C" };
-
-function homeSignal(plan: CrewPlan): HomeSignal {
-  const hot = (plan.peak_temp_f ?? 0) >= 80;
-  const smoke = plan.bms.recirculate_at;
-  return {
-    peak_price: TOU_PEAK,
-    precool: hot ? { start: 13, end: TOU_PEAK.start } : null,
-    close_windows_at: smoke,
-    open_windows_at: plan.bms.resume_at,
-    reason: [
-      hot ? `peak ${Math.floor(plan.peak_temp_f!)} °F: cool the house 13:00–16:00, before the ${TOU_PEAK.start}:00–${TOU_PEAK.end}:00 peak price` : "under 80 °F: no pre-cooling needed",
-      smoke ? `smoke: windows shut and HVAC on recirculate from ${smoke.slice(11, 16)}` : "no smoke hour",
-    ].join("; "),
-  };
 }
 
 /** Active NWS alerts at a point: Red Flag Warnings, heat advisories, air quality alerts. Free, no key. */
@@ -258,37 +230,10 @@ function km(lat1: number, lon1: number, lat2: number, lon2: number): number {
 /** `"a","b",""` → `["a","b",""]`. AirNow's files quote every field and never embed a quote. */
 const fields = (line: string) => line.slice(1, -1).split('","');
 
-const FIRMS_BASE = "https://firms.modaps.eosdis.nasa.gov/data/active_fire";
-/**
- * FIRMS publishes one 24 h file per region and satellite. The Europe file reaches past 35° E, so it
- * covers the whole Turkish south coast (measured 3 Nov 2026: 54 detections inside Turkey's box).
- */
-function firmsFiles(lat: number, lon: number): string[] {
-  const region = lon > -30 && lon < 45 && lat > 30 && lat < 72 ? "Europe" : "USA_contiguous_and_Hawaii";
-  return [
-    `${FIRMS_BASE}/noaa-20-viirs-c2/csv/J1_VIIRS_C2_${region}_24h.csv`,
-    `${FIRMS_BASE}/suomi-npp-viirs-c2/csv/SUOMI_VIIRS_C2_${region}_24h.csv`,
-  ];
-}
-
-/** VIIRS detections over the place's FIRMS region, last 24 h, both satellites. Low-confidence pixels are dropped. */
-async function fetchFires(lat: number, lon: number): Promise<[number, number][]> {
-  const parse = (text: string) => {
-    const [head, ...rows] = text.trim().split("\n");
-    const cols = (head ?? "").split(",");
-    const [la, lo, cf] = ["latitude", "longitude", "confidence"].map((c) => cols.indexOf(c));
-    const out: [number, number][] = [];
-    for (const row of rows) {
-      const p = row.split(",");
-      if (p[cf!] === "low" || p[cf!] === "l") continue;
-      const lat = Number(p[la!]);
-      const lon = Number(p[lo!]);
-      if (Number.isFinite(lat) && Number.isFinite(lon)) out.push([lat, lon]);
-    }
-    return out;
-  };
-  const sets = await Promise.all(firmsFiles(lat, lon).map((u) => cached(u, 1800, parse)));
-  return sets.flatMap((s) => s ?? []);
+/** VIIRS detections over the place's FIRMS region, last 24 h, both satellites, and whether both lists were read. */
+async function fetchFires(lat: number, lon: number): Promise<{ list: [number, number][]; checked: boolean }> {
+  const sets = await Promise.all(firmsFiles(lat, lon).map((u) => cached(u, 1800, parseFirms)));
+  return { list: sets.flatMap((s) => s ?? []), checked: sets.length > 0 && sets.every((s) => s !== null) };
 }
 
 interface Monitor {
@@ -688,7 +633,7 @@ export async function crewPlanAt(at: CrewPlace, date: string, shift: Shift, opts
   }
   // Only detections that could matter: the US list runs to tens of thousands in fire season, and the
   // engine looks no further than ~2° anyway.
-  const near = fires.filter(([la, lo]) => Math.abs(la - at.lat) < 2 && Math.abs(lo - at.lon) < 2.5);
+  const near = fires.list.filter(([la, lo]) => Math.abs(la - at.lat) < 2 && Math.abs(lo - at.lon) < 2.5);
   const jurisdiction = jurisdictionFor(at.country, at.state);
   const book = jurisdiction ? { jurisdiction } : { rulebook: NO_RULEBOOK };
   const out = JSON.parse(
@@ -712,7 +657,7 @@ export async function crewPlanAt(at: CrewPlace, date: string, shift: Shift, opts
     .filter(([la, lo]) => Math.abs(la - at.lat) < 1.35 && Math.abs(lo - at.lon) * Math.cos((at.lat * Math.PI) / 180) < 1.35)
     .slice(0, 400);
   return {
-    place: at, date, shift, plan, alerts, home: jurisdiction === "US-CA" ? homeSignal(plan) : null, dispatch: dispatchFor(plan), wind: windOut, fires_near, grid_co2,
+    place: at, date, shift, plan, alerts, home: jurisdiction === "US-CA" ? homeSignal(plan) : null, dispatch: dispatchFor(plan, fires.checked), wind: windOut, fires_near, fires_checked: fires.checked, grid_co2,
     lang,
     ...(fallback ? { fallback } : {}),
     ...(staleHours > 0 ? { stale_hours: staleHours } : {}),
