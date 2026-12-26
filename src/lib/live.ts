@@ -14,6 +14,7 @@
 
 import { median } from "./stats";
 import type { Readings, SignalCore } from "./signals";
+import { Shared } from "./shared";
 
 /** Long enough for a slow model server, short enough that a page never hangs on one. */
 const TIMEOUT_MS = 6_000;
@@ -122,24 +123,12 @@ export interface LiveCore {
  * city warmed by the nightly pass showed nine: the ETL fetched these and the Worker never did.
  */
 interface GlobalFeeds {
-  at: number;
   kp?: number;
   quakes: Quake[];
 }
 
-let globals: GlobalFeeds | null = null;
-let inFlight: Promise<GlobalFeeds> | null = null;
-
-async function globalFeeds() {
-  if (globals && Date.now() - globals.at < 15 * 60_000) return globals;
-  // The promise is memoised, not just its result. A crawler burst starts twenty cold renders in one
-  // isolate before the first fetch returns; caching only the value let all twenty fire their own
-  // pair of requests at two public feeds and throw nineteen of the answers away.
-  inFlight ??= load().finally(() => {
-    inFlight = null;
-  });
-  return inFlight;
-}
+const globals = new Shared<GlobalFeeds>();
+const globalFeeds = () => globals.get("feeds", load, () => 15 * 60_000);
 
 async function load(): Promise<GlobalFeeds> {
 
@@ -173,8 +162,7 @@ async function load(): Promise<GlobalFeeds> {
     }
   }
 
-  globals = { at: Date.now(), kp, quakes };
-  return globals;
+  return { kp, quakes };
 }
 
 export async function fetchReadings(

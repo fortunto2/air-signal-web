@@ -16,6 +16,7 @@
 import { hourlyMeans, medianByHour, parseOutlook } from "./caiso";
 import { getGridCo2Recent, listGridCo2Days, markGridCo2DayFailed, pruneGridCo2, upsertGridCo2 } from "./db";
 import { PACIFIC, localDay, localHourNumber, shiftDay } from "./tz";
+import { Shared } from "./shared";
 
 const OUTLOOK = "https://www.caiso.com/outlook";
 /** CAISO answers a bare fetch today; the browser string is there in case that changes, as GridLight found it needed. */
@@ -107,7 +108,7 @@ export interface GridCo2 {
   source: string;
 }
 
-const typical = new Map<string, { at: number; value: Promise<GridCo2 | null> }>();
+const typical = new Shared<GridCo2 | null>(1);
 const TYPICAL_TTL = 30 * 60_000;
 
 /**
@@ -116,15 +117,7 @@ const TYPICAL_TTL = 30 * 60_000;
  * should not read 168 rows for a number that moves that slowly.
  */
 export function typicalGridCo2(today: string): Promise<GridCo2 | null> {
-  const hit = typical.get(today);
-  if (hit && Date.now() - hit.at < TYPICAL_TTL) return hit.value;
-  const value = computeTypical(today).catch((e: unknown) => {
-    typical.delete(today);
-    throw e;
-  });
-  typical.set(today, { at: Date.now(), value });
-  for (const k of typical.keys()) if (k !== today) typical.delete(k);
-  return value;
+  return typical.get(today, () => computeTypical(today), () => TYPICAL_TTL);
 }
 
 async function computeTypical(today: string): Promise<GridCo2 | null> {
