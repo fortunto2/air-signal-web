@@ -10,6 +10,7 @@
 import { COUNTRY_DISPLAY, citiesFromDb, loadCities, loadPlaces, CityIndex, type City } from "./places.ts";
 import { loadGeoNames } from "./geonames.ts";
 import { bearing, comfortFrom, haversine, merge, moonPhase, scoresFrom, type Readings } from "./wasm.ts";
+import { eachBatch } from "./pace.ts";
 import * as up from "./upstreams.ts";
 import { execute, query, update, upsert } from "./d1.ts";
 
@@ -421,6 +422,14 @@ export async function ingestComfort(
       console.log(`comfort: ${before - targets.length} cities already have today's numbers — skipping`);
     }
   }
+  // Oldest first, so what one night could not reach is what the next one starts with.
+  const age = new Map(
+    (await query<{ id: number; updated_at: string | null }>(
+      "SELECT id, updated_at FROM cities WHERE station_count > 0 OR rank = 0",
+      opts,
+    )).map((r) => [r.id, r.updated_at ?? ""]),
+  );
+  targets.sort((a, b) => (age.get(a.id) ?? "").localeCompare(age.get(b.id) ?? ""));
   if (targets.length === 0) {
     console.log("comfort: nothing left to do today (pass --force to redo it)");
     return;
@@ -493,11 +502,7 @@ export async function ingestComfort(
     dailyRows.length = 0;
   };
 
-  for (const [i, batch] of batches.entries()) {
-    // Paced on purpose. Open-Meteo prices a call as locations × variables × days, so a polite gap
-    // costs a couple of minutes across the whole run — far less than backing off from a 429.
-    if (i > 0) await up.sleep(900);
-
+  const scored = await eachBatch(batches, async (batch, i) => {
     const [weather, air, marine] = await Promise.all([
       up.fetchWeather(batch),
       up.fetchAir(batch),
@@ -577,8 +582,11 @@ export async function ingestComfort(
       // `update()` in d1.ts for why an upsert cannot express this against NOT NULL columns.
       await flushCities();
     }
-  }
+  }, { gapMs: up.GAP_MS, sleep: up.sleep, log: console.warn });
   await flushCities();
+  if (scored.failed) {
+    console.warn(`::warning::comfort: ${done} of ${targets.length} cities scored; the rest go first tomorrow`);
+  }
 
   // ── pass two: history, only where there are devices ──────────────────────
   const withHistory = targets.filter((c) => (byCity.get(c.id)?.length ?? 0) > 0);
@@ -595,6 +603,7 @@ export async function ingestComfort(
    * inside it — yesterday is still being written when today's pass looks at it.
    */
   const RECENT_DAYS = 2;
+  const COLD_TOWNS_A_NIGHT = 800;
   const stored = await query<{ city_id: number; days: number; newest: string }>(
     "SELECT city_id, COUNT(*) days, MAX(day) newest FROM city_daily GROUP BY city_id",
     opts,
@@ -619,9 +628,7 @@ export async function ingestComfort(
       `history: ${cities.length} cities × ${days} days, ${hBatches.length} batches of ${batchSize}`,
     );
 
-    for (const [i, batch] of hBatches.entries()) {
-      if (i > 0) await up.sleep(2_000);
-
+    const passed = await eachBatch(hBatches, async (batch, i) => {
       const [weather, air] = await Promise.all([
         up.fetchDailyHistory(batch, days),
         up.fetchAir(batch, days),
@@ -655,22 +662,31 @@ export async function ingestComfort(
         console.log(`  ${Math.min((i + 1) * batchSize, cities.length)}/${cities.length} cities`);
         await flushDaily();
       }
-    }
+    }, { gapMs: up.GAP_MS, sleep: up.sleep, log: console.warn });
     await flushDaily();
+    if (passed.failed) console.warn(`::warning::history: ${passed.failed + passed.left} of ${hBatches.length} batches not done`);
   };
 
   // Warm first, and deliberately: it is the cheap one, it keeps every existing chart current, and
   // if the quota runs out during the backfill the site still moved forward today.
-  await runHistory(warm, RECENT_DAYS, up.BATCH);
-  await runHistory(cold, historyDays, up.BATCH_HISTORY);
+  // The backfill is capped for the same quota: a month is priced at about three calls a town, and after
+  // the long outage of 2026 every town needed one. The best measured towns are filled first.
+  cold.sort((a, b) => (byCity.get(b.id)?.length ?? 0) - (byCity.get(a.id)?.length ?? 0));
+  // Nothing was scored: the upstream is refusing today, and history asks the same one.
+  if (scored.done > 0) {
+    await runHistory(warm, RECENT_DAYS, up.BATCH);
+    await runHistory(cold.slice(0, COLD_TOWNS_A_NIGHT), historyDays, up.BATCH_HISTORY);
+  }
 
   // Again: the first roll-up ran before any city had a score.
   await rankPercentiles(opts);
   await rollUpCountries(opts);
 
   console.log(
-    `comfort: ${done} cities scored · history ${warm.length} topped up, ${cold.length} backfilled`,
+    `comfort: ${done} cities scored · history ${warm.length} to top up, ${cold.length} to backfill`,
   );
+  // Everything measured is stored by now. A night without a single score is still a red run.
+  if (scored.done === 0) throw new Error("comfort: no city was scored, the forecast upstream refused every batch");
 }
 
 // ── 4. per-device divergence ────────────────────────────────────────────────
@@ -800,9 +816,11 @@ export async function ingestAll(opts: Opts = {}): Promise<void> {
   // added by `expand-cities` is attributed to a city twenty kilometres away, for ever.
   const cities = await citiesFromDb(query, opts);
   const stations = await ingestStations(cities, opts);
-  await ingestComfort(cities, stations, opts);
+  // The devices are complete before the forecast is asked for anything: they come from another
+  // upstream, and a refusal by Open-Meteo is no reason for the map to stand still.
   await ingestDivergence(opts);
   await applyGate(opts);
+  await ingestComfort(cities, stations, opts);
   console.log(`\ningest finished in ${((Date.now() - started) / 1000).toFixed(0)}s`);
 }
 

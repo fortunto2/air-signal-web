@@ -3,11 +3,11 @@ name: ingest
 # The data pass. Runs against the production D1 and touches nothing else — the site itself is
 # deployed separately, because a data refresh is not a code change and should not need one.
 #
-# Timed for 05:10 UTC: after the Sensor.Community archive has published the previous day (it lands
+# Timed for 05:40 UTC: after the Sensor.Community archive has published the previous day (it lands
 # around 03:30 UTC), so `history_days` is computed against a listing that exists.
 on:
   schedule:
-    - cron: "10 5 * * *"
+    - cron: "40 5 * * *"
   workflow_dispatch:
     inputs:
       stage:
@@ -24,9 +24,9 @@ concurrency:
 jobs:
   ingest:
     runs-on: ubuntu-latest
-    # The full pass is ~20 minutes of mostly waiting on rate limits. The ceiling exists so a hung
+    # The full pass is ~30 minutes of mostly waiting on rate limits. The ceiling exists so a hung
     # upstream fails the run instead of burning an hour — the fetch timeouts should catch it first.
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v5

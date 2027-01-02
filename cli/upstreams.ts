@@ -10,6 +10,7 @@
  *    one worldwide download each; the nearest event per city is then arithmetic, not traffic.
  */
 
+import { isQuotaSpent, QuotaSpent } from "./pace.ts";
 import { haversine } from "./wasm.ts";
 import { quakeFelt, usablePm25 } from "../src/lib/live.ts";
 
@@ -28,6 +29,13 @@ const UA = { "user-agent": "air-signal-web/0.1 (+https://airsignal.app)" };
  */
 export const BATCH = 200;
 export const BATCH_HISTORY = 50;
+
+/**
+ * The gap between batches. The free tier allows 600 calls a minute and 5 000 an hour per address, and
+ * a batch of 200 towns is priced as about 200 calls, so three a minute is the most it takes. At the
+ * 900 ms this had until 2027 a pass was over the minute's limit by its fourth batch.
+ */
+export const GAP_MS = 21_000;
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -52,11 +60,16 @@ async function getJson<T>(url: string, tries = 5): Promise<T> {
       const res = await get(url);
       // A 429 is not a blip to retry past in a second — it is a request to slow down, and treating
       // it like a transient error is how a client gets blocked outright.
-      if (res.status === 429) throw new RateLimited();
+      if (res.status === 429) {
+        const body = await res.text().catch(() => "");
+        if (isQuotaSpent(body)) throw new QuotaSpent(`upstream 429: ${body.slice(0, 120)}`);
+        throw new RateLimited();
+      }
       if (res.status >= 500) throw new Error(`upstream ${res.status}`);
       if (!res.ok) throw new Error(`upstream ${res.status} ${res.statusText}`);
       return (await res.json()) as T;
     } catch (err) {
+      if (err instanceof QuotaSpent) throw err;
       lastError = err;
       const backoff = err instanceof RateLimited ? 20_000 * (i + 1) : 1_200 * (i + 1);
       if (i < tries - 1) await sleep(backoff);
@@ -355,7 +368,8 @@ export async function fetchMarine(points: Point[]): Promise<{ waveHeightM?: numb
       waveHeightM: num(b?.current?.wave_height) ?? undefined,
       seaTempC: num(b?.current?.sea_surface_temperature) ?? undefined,
     }));
-  } catch {
+  } catch (err) {
+    if (err instanceof QuotaSpent) throw err;
     return points.map(() => ({}));
   }
 }
