@@ -47,7 +47,7 @@ const has = (name: string) => argv.includes(`--${name}`);
 
 const opts: Opts = {
   remote: has("remote"),
-  historyDays: Number(flag("history") ?? 31),
+  historyDays: flag("history") ? Number(flag("history")) : undefined,
   limitCities: flag("cities") ? Number(flag("cities")) : undefined,
   force: has("force"),
   all: has("all"),
@@ -151,15 +151,10 @@ async function integration(): Promise<void> {
     return `${out.length} points, ${out[0]!.temperatureC} °C at the first`;
   });
 
-  await check("open-meteo daily history, batched", async () => {
-    const pts = [
-      { lat: 36.27, lon: 32.32 },
-      { lat: 52.52, lon: 13.4 },
-    ];
-    const out = await up.fetchDailyHistory(pts, 31);
-    if (out.length !== pts.length) throw new Error(`asked for ${pts.length}, got ${out.length}`);
-    if ((out[0]?.length ?? 0) < 30) throw new Error("past_days did not return a series");
-    return `${out.length} points, ${out[0]!.length} days each`;
+  await check("open-meteo forecast with its last days", async () => {
+    const [b] = await up.fetchWeather([{ lat: 36.27, lon: 32.32 }], 3);
+    if (b?.daily?.length !== 4) throw new Error(`asked for 3 past days and today, got ${b?.daily?.length}`);
+    return `${b.daily.length} days, ${b.daily[0]!.day} to ${b.daily[3]!.day}`;
   });
 
   await check("open-meteo air quality", async () => {
@@ -250,7 +245,7 @@ const usage = `usage: tsx cli/main.ts <command> [flags]
 flags:
   --remote                    act on the production database instead of the local one
   --cities <n>                stop after n cities (development)
-  --history <n>               days of history to backfill (default 31)
+  --history <n>               past days written with each score (default 3; 30 refills a chart at three times the calls)
   --force                     redo cities that already have today's numbers
   --all                       score every city, not just the ones with sensors
   --dir <path>                where the downloaded archives are (backfill, default .archive)`;

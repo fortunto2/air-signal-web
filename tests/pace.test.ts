@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { eachBatch, isQuotaSpent, QuotaSpent } from "../cli/pace";
+import { withinCalls } from "../cli/upstreams";
 
 const batches = [[1], [2], [3], [4], [5]];
 const run = async (fail: (n: number) => Error | null) => {
@@ -39,4 +40,12 @@ test("a spent hour or day is told from a busy minute", () => {
   assert.equal(isQuotaSpent('{"reason":"Hourly API request limit exceeded. Please try again in the next hour."}'), true);
   assert.equal(isQuotaSpent('{"reason":"Minutely API request limit exceeded. Please try again in one minute."}'), false);
   assert.equal(isQuotaSpent(""), false);
+});
+
+test("a night takes the towns its calls pay for, from the front", () => {
+  const cost = (n: number) => n;
+  assert.deepEqual(withinCalls([2, 2, 2, 2], cost, 5), [2, 2]);
+  assert.deepEqual(withinCalls([2, 2], cost, 4), [2, 2]);
+  assert.deepEqual(withinCalls([9], cost, 5), []);
+  assert.deepEqual(withinCalls([], cost, 5), []);
 });

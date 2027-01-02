@@ -20,7 +20,7 @@ import { QUIET_AFTER_MINUTES } from "../src/lib/view.ts";
 
 export interface Opts {
   remote?: boolean;
-  /** Backfill this many days of history for cities that have devices. */
+  /** Past days of daily rows written with each score, for cities that have devices. */
   historyDays?: number;
   /** Stop after this many cities. For a fast pass while developing. */
   limitCities?: number;
@@ -363,7 +363,8 @@ export async function ingestComfort(
   stations: StationFacts[],
   opts: Opts = {},
 ): Promise<void> {
-  const historyDays = opts.historyDays ?? 31;
+  // A town is reached every second or third night (see NIGHT_CALLS), so three past days leave no gap.
+  const historyDays = opts.historyDays ?? 3;
   let targets = opts.limitCities ? cities.slice(0, opts.limitCities) : cities;
 
   /**
@@ -408,32 +409,32 @@ export async function ingestComfort(
     );
   }
 
-  // The charts cover every town this pass is for, also one whose score is already today's: a page view
-  // refreshes the score (warmCity) and never the daily row.
-  const charted = targets;
-
+  // When each town was last done. For one with devices that is its newest daily row, not the score's
+  // date: a page view refreshes the score (warmCity) and never the chart.
+  const held = new Map(
+    (await query<{ id: number; done: string; sea: number }>(
+      `SELECT c.id,
+              COALESCE(CASE WHEN c.station_count > 0 THEN d.day ELSE substr(c.updated_at, 1, 10) END, '') AS done,
+              c.readings_json IS NULL OR instr(c.readings_json, '"wave"') > 0
+                OR instr(c.readings_json, '"sea_temp"') > 0 AS sea
+         FROM cities c
+         LEFT JOIN (SELECT city_id, MAX(day) AS day FROM city_daily GROUP BY city_id) d ON d.city_id = c.id
+        WHERE c.station_count > 0 OR c.rank = 0`,
+      opts,
+    )).map((r) => [r.id, r]),
+  );
   // Resume, unless told otherwise. See Opts.force — the upstream has an hourly ceiling and a run
   // that trips it must be restartable without re-fetching what it already has.
-  if (!opts.force) {
-    const doneToday = await query<{ id: number }>(
-      `SELECT id FROM cities WHERE readings_json IS NOT NULL AND substr(updated_at, 1, 10) = '${today()}'`,
-      opts,
-    );
-    if (doneToday.length > 0) {
-      const skip = new Set(doneToday.map((r) => r.id));
-      const before = targets.length;
-      targets = targets.filter((c) => !skip.has(c.id));
-      console.log(`comfort: ${before - targets.length} cities already have today's numbers — skipping`);
-    }
-  }
+  if (!opts.force) targets = targets.filter((c) => (held.get(c.id)?.done ?? "") < today());
   // Oldest first, so what one night could not reach is what the next one starts with.
-  const age = new Map(
-    (await query<{ id: number; updated_at: string | null }>(
-      "SELECT id, updated_at FROM cities WHERE station_count > 0 OR rank = 0",
-      opts,
-    )).map((r) => [r.id, r.updated_at ?? ""]),
-  );
-  targets.sort((a, b) => (age.get(a.id) ?? "").localeCompare(age.get(b.id) ?? ""));
+  targets.sort((a, b) => (held.get(a.id)?.done ?? "").localeCompare(held.get(b.id)?.done ?? ""));
+  /** Asked for the sea only where there is one, or where nobody has looked yet. */
+  const bySea = (c: City) => (held.get(c.id)?.sea ?? 1) === 1;
+  if (!opts.all) {
+    const waiting = targets.length;
+    targets = up.withinCalls(targets, (c) => up.CALLS_A_TOWN + (bySea(c) ? 1 : 0), up.NIGHT_CALLS);
+    if (targets.length < waiting) console.log(`comfort: ${targets.length} of ${waiting} tonight, the oldest first`);
+  }
   if (targets.length === 0) console.log("comfort: no town left to score today (pass --force to redo them)");
 
   // Devices grouped by city, so the sensor median is one pass rather than a lookup per city.
@@ -460,10 +461,8 @@ export async function ingestComfort(
 
   const phase = moonPhase(new Date());
 
-  // Pass one: current conditions for every city, one day of data, wide batches. Cheap.
-  // Pass two (below): thirty days of dailies, only for cities that have devices — everywhere else
-  // the model is a fetch away in the browser, and keeping a copy for ten thousand cities would be
-  // a third of a million rows a day for a chart nobody opened.
+  // One request per town answers both questions: the score now and the last days of the chart. They
+  // were two passes until 2027, and the second, which ran on what the first left, hardly ever ran.
   const batches = up.chunk(targets, up.BATCH);
   console.log(`comfort: ${targets.length} cities in ${batches.length} batches of ${up.BATCH}`);
 
@@ -505,15 +504,16 @@ export async function ingestComfort(
 
   const scored = await eachBatch(batches, async (batch, i) => {
     const [weather, air, marine] = await Promise.all([
-      up.fetchWeather(batch),
-      up.fetchAir(batch),
-      up.fetchMarine(batch),
+      up.fetchWeather(batch, historyDays),
+      up.fetchAir(batch, historyDays),
+      up.fetchMarine(batch.filter(bySea)),
     ]);
+    const sea = new Map(batch.filter(bySea).map((c, k) => [c.id, marine[k]]));
 
     batch.forEach((city, j) => {
       const w = weather[j] ?? {};
       const a = air[j] ?? {};
-      const m = marine[j] ?? {};
+      const m = sea.get(city.id) ?? {};
       const devices = byCity.get(city.id) ?? [];
 
       const sensorPm25 = up.median(
@@ -574,6 +574,15 @@ export async function ingestComfort(
         new Date().toISOString(),
       ]);
 
+      if (devices.length === 0) return;
+      const pmByDay = new Map((a.daily ?? []).map((d) => [d.day, d.pm25]));
+      for (const d of w.daily ?? []) {
+        const pm = pmByDay.get(d.day) ?? null;
+        // A past day's comfort from the three signals that have real history. Reconstructing all
+        // fourteen retroactively would mean inventing eleven of them.
+        const past = scoresFrom({ pm25: pm ?? undefined, temperatureC: d.temp ?? undefined, uv: d.uv ?? undefined });
+        dailyRows.push([city.id, d.day, Object.keys(past).length ? comfortFrom(past).total : null, pm, d.temp, d.uv]);
+      }
     });
 
     done += batch.length;
@@ -582,114 +591,22 @@ export async function ingestComfort(
       // UPDATE, not upsert: these columns enrich a city that `seed-cities` already created. See
       // `update()` in d1.ts for why an upsert cannot express this against NOT NULL columns.
       await flushCities();
+      await flushDaily();
     }
   }, { gapMs: up.GAP_MS, sleep: up.sleep, log: console.warn });
   await flushCities();
+  await flushDaily();
   if (scored.failed) {
     console.warn(`::warning::comfort: ${done} of ${targets.length} cities scored; the rest go first tomorrow`);
-  }
-
-  // ── pass two: history, only where there are devices ──────────────────────
-  const withHistory = charted.filter((c) => (byCity.get(c.id)?.length ?? 0) > 0);
-
-  /**
-   * A city already holding a series needs the last couple of days, not the last thirty.
-   *
-   * Open-Meteo prices work as locations × variables × days, and this pass was asking for the full
-   * window every single night — thirty times the quota, to rewrite twenty-nine days that cannot
-   * change. It runs after pass one, so when the ceiling was reached it was the part that never ran,
-   * every time. `city_daily` was empty in production for exactly that reason.
-   *
-   * Two days rather than one because a day is only complete once it is over, and the run happens
-   * inside it — yesterday is still being written when today's pass looks at it.
-   */
-  const RECENT_DAYS = 2;
-  const COLD_TOWNS_A_NIGHT = 800;
-  const stored = await query<{ city_id: number; days: number; newest: string }>(
-    "SELECT city_id, COUNT(*) days, MAX(day) newest FROM city_daily GROUP BY city_id",
-    opts,
-  );
-  const coverage = new Map(stored.map((r) => [r.city_id, r]));
-  const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
-
-  const cold: typeof withHistory = [];
-  const warm: typeof withHistory = [];
-  for (const c of withHistory) {
-    const cov = coverage.get(c.id);
-    if (!opts.force && cov && cov.newest >= today()) continue; // an earlier run today did it
-    // "Warm" means the series is both long enough and current. A city that fell behind — the site
-    // was down, the pass was cut short — falls back to the full window and heals itself.
-    (cov && cov.days >= historyDays - 2 && cov.newest >= yesterday ? warm : cold).push(c);
-  }
-
-  /** One sub-pass. `days` is what makes the two cost wildly different, so batch size follows it. */
-  const runHistory = async (cities: typeof withHistory, days: number, batchSize: number) => {
-    if (cities.length === 0) return;
-    const hBatches = up.chunk(cities, batchSize);
-    console.log(
-      `history: ${cities.length} cities × ${days} days, ${hBatches.length} batches of ${batchSize}`,
-    );
-
-    const passed = await eachBatch(hBatches, async (batch, i) => {
-      const [weather, air] = await Promise.all([
-        up.fetchDailyHistory(batch, days),
-        up.fetchAir(batch, days),
-      ]);
-
-      batch.forEach((city, j) => {
-        const series = weather[j] ?? [];
-        const pmByDay = new Map((air[j]?.daily ?? []).map((d) => [d.day, d.pm25]));
-
-        for (const d of series) {
-          const pm = pmByDay.get(d.day) ?? null;
-          // A past day's comfort from the three signals that have real history. Reconstructing all
-          // fourteen retroactively would mean inventing eleven of them.
-          const pastScores = scoresFrom({
-            pm25: pm ?? undefined,
-            temperatureC: d.temp ?? undefined,
-            uv: d.uv ?? undefined,
-          });
-          dailyRows.push([
-            city.id,
-            d.day,
-            Object.keys(pastScores).length ? comfortFrom(pastScores).total : null,
-            pm,
-            d.temp,
-            d.uv,
-          ]);
-        }
-      });
-
-      if ((i + 1) % 5 === 0 || i === hBatches.length - 1) {
-        console.log(`  ${Math.min((i + 1) * batchSize, cities.length)}/${cities.length} cities`);
-        await flushDaily();
-      }
-    }, { gapMs: up.GAP_MS, sleep: up.sleep, log: console.warn });
-    await flushDaily();
-    if (passed.failed) console.warn(`::warning::history: ${passed.failed + passed.left} of ${hBatches.length} batches not done`);
-  };
-
-  // Warm first, and deliberately: it is the cheap one, it keeps every existing chart current, and
-  // if the quota runs out during the backfill the site still moved forward today.
-  // The backfill is capped for the same quota: a month is priced at about three calls a town, and after
-  // the long outage of 2026 every town needed one. The best measured towns are filled first.
-  cold.sort((a, b) => (byCity.get(b.id)?.length ?? 0) - (byCity.get(a.id)?.length ?? 0));
-  // History asks the same upstream, so a pass that upstream ended early leaves it for the next night.
-  const refused = scored.done === 0 && scored.failed > 0;
-  if (!refused && scored.left === 0) {
-    await runHistory(warm, RECENT_DAYS, up.BATCH);
-    await runHistory(cold.slice(0, COLD_TOWNS_A_NIGHT), historyDays, up.BATCH_HISTORY);
   }
 
   // Again: the first roll-up ran before any city had a score.
   await rankPercentiles(opts);
   await rollUpCountries(opts);
 
-  console.log(
-    `comfort: ${done} cities scored · history ${warm.length} to top up, ${cold.length} to backfill`,
-  );
+  console.log(`comfort: ${done} cities scored, each with its last ${historyDays} days`);
   // Everything measured is stored by now. A night without a single score is still a red run.
-  if (refused) throw new Error("comfort: no city was scored, the forecast upstream refused every batch");
+  if (scored.done === 0 && scored.failed > 0) throw new Error("comfort: no city was scored, the forecast upstream refused every batch");
 }
 
 // ── 4. per-device divergence ────────────────────────────────────────────────

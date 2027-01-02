@@ -17,25 +17,27 @@ import { quakeFelt, usablePm25 } from "../src/lib/live.ts";
 const UA = { "user-agent": "air-signal-web/0.1 (+https://airsignal.app)" };
 
 /**
- * Batch sizes, and why they are not the same number.
+ * What the free tier allows, and how a pass fits in it.
  *
- * Open-Meteo does not price a request — it prices work. A call is weighted by locations × variables
- * × days, so "200 cities with 31 days of history" is not one request, it is thousands, and firing
- * fifty-three of those back to back earns a 429 in under a minute. The first version of this file
- * learned that the hard way.
- *
- * So the two shapes of query get two budgets: a current-conditions call is cheap and goes wide, a
- * history backfill is expensive and goes narrow.
+ * 600 calls a minute, 5 000 an hour, 10 000 a day, per address and across the forecast, air and
+ * marine hosts together; every town in a batch is a call on each. Measured 2 Jan 2027: refused for
+ * the hour after 1 600 towns on three hosts. So the 4 600 towns a pass is for do not fit in one
+ * night: it takes as many as `NIGHT_CALLS` pays for, and the next night goes on from there.
  */
 export const BATCH = 200;
-export const BATCH_HISTORY = 50;
+/** Forecast and air for one town. Above ten variables a call is priced by the share, hence the tenth. */
+export const CALLS_A_TOWN = 2.1;
+/** One hour's allowance with a margin; the rest of the day's is left alone. */
+export const NIGHT_CALLS = 4_500;
+/** Between batches: 200 towns are 420 to 620 calls, and the minute takes 600. */
+export const GAP_MS = 50_000;
 
-/**
- * The gap between batches. The free tier allows 600 calls a minute and 5 000 an hour per address, and
- * a batch of 200 towns is priced as about 200 calls, so three a minute is the most it takes. At the
- * 900 ms this had until 2027 a pass was over the minute's limit by its fourth batch.
- */
-export const GAP_MS = 21_000;
+/** The items from the front that `budget` pays for. */
+export function withinCalls<T>(items: T[], cost: (item: T) => number, budget: number): T[] {
+  let spent = 0;
+  const end = items.findIndex((item) => (spent += cost(item)) > budget);
+  return end < 0 ? items : items.slice(0, end);
+}
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -218,15 +220,11 @@ export interface WeatherPoint {
 }
 
 /**
- * Current conditions. Always one day — never used for history.
+ * Current conditions, and the dailies of `pastDays` before today for the chart.
  *
- * Open-Meteo prices a call as roughly locations × variables × days, and the hourly series here is
- * two variables at 24 points a day. Asking for it across 31 days of history multiplies the whole
- * request by thirty and earns a 429 within a minute; that is what `fetchDailyHistory` exists to
- * avoid. Current conditions and history are different questions and now they are different calls.
+ * Up to two weeks the days are not priced, so they ride along; a month costs about three calls.
  */
-export async function fetchWeather(points: Point[]): Promise<WeatherPoint[]> {
-  const pastDays = 0;
+export async function fetchWeather(points: Point[], pastDays = 0): Promise<WeatherPoint[]> {
   const url =
     "https://api.open-meteo.com/v1/forecast" +
     `?latitude=${points.map((p) => p.lat).join(",")}` +
@@ -241,8 +239,8 @@ export async function fetchWeather(points: Point[]): Promise<WeatherPoint[]> {
     const daily = b?.daily ?? {};
     const hourly = b?.hourly ?? {};
 
-    // Now-ish UV: the hourly series is UTC-aligned, so index by the current UTC hour.
-    const hour = new Date().getUTCHours();
+    // Now-ish UV: the hourly series is UTC-aligned and starts at the first past day's midnight.
+    const hour = pastDays * 24 + new Date().getUTCHours();
     const uv = Number(hourly?.uv_index?.[hour]);
 
     // Three-hour pressure change is what the body notices; the absolute value barely matters.
@@ -277,38 +275,6 @@ export async function fetchWeather(points: Point[]): Promise<WeatherPoint[]> {
       daylightHours: Number.isFinite(daylightHours!) ? daylightHours : undefined,
       daily: days,
     };
-  });
-}
-
-/**
- * Thirty days of dailies, and nothing else.
- *
- * Two variables, no hourly series, no current block — the cheapest shape that still fills a chart.
- * Requesting this separately is the difference between a run that completes and a run that spends
- * its afternoon backing off from a rate limit.
- */
-export interface HistoryPoint {
-  day: string;
-  temp: number | null;
-  uv: number | null;
-}
-
-export async function fetchDailyHistory(points: Point[], days: number): Promise<HistoryPoint[][]> {
-  const url =
-    "https://api.open-meteo.com/v1/forecast" +
-    `?latitude=${points.map((p) => p.lat).join(",")}` +
-    `&longitude=${points.map((p) => p.lon).join(",")}` +
-    "&daily=temperature_2m_max,uv_index_max" +
-    `&past_days=${days}&forecast_days=1&timezone=UTC`;
-
-  return asArray(await getJson<any>(url)).map((b) => {
-    const d = b?.daily ?? {};
-    const times: string[] = d?.time ?? [];
-    return times.map((day, i) => ({
-      day,
-      temp: num(d?.temperature_2m_max?.[i]),
-      uv: num(d?.uv_index_max?.[i]),
-    }));
   });
 }
 
@@ -361,6 +327,7 @@ export async function fetchMarine(points: Point[]): Promise<{ waveHeightM?: numb
     `&longitude=${points.map((p) => p.lon).join(",")}` +
     "&current=wave_height,sea_surface_temperature&timezone=UTC";
 
+  if (points.length === 0) return [];
   // Inland coordinates legitimately have no marine model. A failure here must not take the whole
   // batch down — the other thirteen signals are unaffected by there being no sea.
   try {
