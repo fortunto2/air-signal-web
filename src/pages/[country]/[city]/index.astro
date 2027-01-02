@@ -29,6 +29,7 @@ import { classifySource, detectEvent, warmCity, windDirection } from "../../../l
 import { cityView, ago } from "../../../lib/view";
 import { EXPLAIN } from "../../../lib/explain";
 import { SIGNAL_TO_SLUG } from "../../../lib/guide";
+import { isSeoCrawler } from "../../../lib/stored-comfort";
 import { reportError } from "superduper-site-kit/errors";
 import { SITE, abs, paths, comfortBand, pmBand } from "../../../lib/site";
 import { trPlaceBySlug } from "../../../lib/tr-places";
@@ -80,7 +81,12 @@ const [history, stations, nearby, sources, blame] = loaded.parts;
  * database has. Yesterday's real numbers beat an error, and beat a blank page by more.
  */
 const cf = Astro.locals.cfContext;
-await warmCity(row, cf ? cf.waitUntil.bind(cf) : undefined);
+// An SEO-report crawler reads the stored numbers: it walks the whole site, and each page it warmed took
+// calls from the daily quota readers need (src/lib/stored-comfort.ts). A town never scored is still
+// warmed for anyone, once, so no page stays blank.
+if (row.comfort === null || !isSeoCrawler(Astro.request.headers.get("user-agent"))) {
+  await warmCity(row, cf ? cf.waitUntil.bind(cf) : undefined);
+}
 
 const v = cityView(row, history);
 const scores = v.scores;

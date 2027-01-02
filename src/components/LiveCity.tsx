@@ -42,6 +42,8 @@ interface Answer {
   readings: Record<string, number>;
   /** Null when there is no particulate reading to derive it from. Same shape as `CityView.aqi`. */
   aqi: { value: number; label: string; band: string } | null;
+  /** Present when the upstreams refused and these are a nearby town's last numbers, not live ones. */
+  stale_hours?: number;
 }
 
 export default function LiveCity({ lat, lon, computedAt }: Props) {
@@ -72,6 +74,8 @@ export default function LiveCity({ lat, lon, computedAt }: Props) {
 
         const data = (await res.json()) as Answer;
         if (cancelled) return;
+        // Older numbers, maybe another town's: what the server rendered for this page is the better copy.
+        if (data.stale_hours) return setState("stale");
 
         paint(data.total, data.scores, data.aqi);
         setAt(new Date());

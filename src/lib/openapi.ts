@@ -30,7 +30,9 @@ export function openapiSpec() {
           description:
             "Computes live comfort for a point. Coordinates are rounded to two decimals (about a " +
             "kilometre) before use, which is the cache key and also means an exact position is " +
-            "never stored. Returns 503 when every upstream is unreachable rather than a guess.",
+            "never stored. When the forecast upstream refuses, answers with the last numbers of the nearest " +
+            "town within 0.25 degrees of latitude and longitude, at most 48 hours old, marked with `stale_hours` and `place`; 503 " +
+            "when there are none, rather than a guess.",
           parameters: [
             { name: "lat", in: "query", required: true, schema: { type: "number", minimum: -90, maximum: 90 } },
             { name: "lon", in: "query", required: true, schema: { type: "number", minimum: -180, maximum: 180 } },
@@ -55,13 +57,15 @@ export function openapiSpec() {
                         description: "The measurements in their own units",
                         additionalProperties: { type: "number" },
                       },
+                      stale_hours: { type: "integer", minimum: 1, description: "Present only when the numbers are not live: their age in hours" },
+                      place: { type: "string", description: "Present with stale_hours: the nearby town the numbers belong to" },
                     },
                   },
                 },
               },
             },
             "400": { description: "lat or lon missing or out of range" },
-            "503": { description: "Upstreams unavailable" },
+            "503": { description: "Upstreams unavailable and no recent numbers nearby" },
           },
         },
       },
