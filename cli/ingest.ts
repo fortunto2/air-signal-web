@@ -408,6 +408,10 @@ export async function ingestComfort(
     );
   }
 
+  // The charts cover every town this pass is for, also one whose score is already today's: a page view
+  // refreshes the score (warmCity) and never the daily row.
+  const charted = targets;
+
   // Resume, unless told otherwise. See Opts.force — the upstream has an hourly ceiling and a run
   // that trips it must be restartable without re-fetching what it already has.
   if (!opts.force) {
@@ -430,10 +434,7 @@ export async function ingestComfort(
     )).map((r) => [r.id, r.updated_at ?? ""]),
   );
   targets.sort((a, b) => (age.get(a.id) ?? "").localeCompare(age.get(b.id) ?? ""));
-  if (targets.length === 0) {
-    console.log("comfort: nothing left to do today (pass --force to redo it)");
-    return;
-  }
+  if (targets.length === 0) console.log("comfort: no town left to score today (pass --force to redo them)");
 
   // Devices grouped by city, so the sensor median is one pass rather than a lookup per city.
   const byCity = new Map<number, StationFacts[]>();
@@ -589,7 +590,7 @@ export async function ingestComfort(
   }
 
   // ── pass two: history, only where there are devices ──────────────────────
-  const withHistory = targets.filter((c) => (byCity.get(c.id)?.length ?? 0) > 0);
+  const withHistory = charted.filter((c) => (byCity.get(c.id)?.length ?? 0) > 0);
 
   /**
    * A city already holding a series needs the last couple of days, not the last thirty.
@@ -615,6 +616,7 @@ export async function ingestComfort(
   const warm: typeof withHistory = [];
   for (const c of withHistory) {
     const cov = coverage.get(c.id);
+    if (!opts.force && cov && cov.newest >= today()) continue; // an earlier run today did it
     // "Warm" means the series is both long enough and current. A city that fell behind — the site
     // was down, the pass was cut short — falls back to the full window and heals itself.
     (cov && cov.days >= historyDays - 2 && cov.newest >= yesterday ? warm : cold).push(c);
@@ -672,8 +674,9 @@ export async function ingestComfort(
   // The backfill is capped for the same quota: a month is priced at about three calls a town, and after
   // the long outage of 2026 every town needed one. The best measured towns are filled first.
   cold.sort((a, b) => (byCity.get(b.id)?.length ?? 0) - (byCity.get(a.id)?.length ?? 0));
-  // Nothing was scored: the upstream is refusing today, and history asks the same one.
-  if (scored.done > 0) {
+  // History asks the same upstream, so a pass that upstream ended early leaves it for the next night.
+  const refused = scored.done === 0 && scored.failed > 0;
+  if (!refused && scored.left === 0) {
     await runHistory(warm, RECENT_DAYS, up.BATCH);
     await runHistory(cold.slice(0, COLD_TOWNS_A_NIGHT), historyDays, up.BATCH_HISTORY);
   }
@@ -686,7 +689,7 @@ export async function ingestComfort(
     `comfort: ${done} cities scored · history ${warm.length} to top up, ${cold.length} to backfill`,
   );
   // Everything measured is stored by now. A night without a single score is still a red run.
-  if (scored.done === 0) throw new Error("comfort: no city was scored, the forecast upstream refused every batch");
+  if (refused) throw new Error("comfort: no city was scored, the forecast upstream refused every batch");
 }
 
 // ── 4. per-device divergence ────────────────────────────────────────────────
